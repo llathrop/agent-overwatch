@@ -416,7 +416,7 @@ write_file_safe "$TARGET_ABS/status/README.md" "$STATUS_README" "Status Director
 GITIGNORE_FILE="$TARGET_ABS/.gitignore"
 # Patterns managed here, in order. AGENT_BUS.md first keeps the appended block
 # readable; the peer-comms entries follow it.
-GITIGNORE_PATTERNS=("AGENT_BUS.md" "status/peer_comms.jsonl" "status/.peer_comms.jsonl.*" "status/evidence/")
+GITIGNORE_PATTERNS=("AGENT_BUS.md" "status/peer_comms.jsonl" "status/peer_comms.jsonl.*" "status/.peer_comms.jsonl.*" "status/evidence/")
 
 # Compute which patterns are still missing from an existing .gitignore.
 missing_patterns() {

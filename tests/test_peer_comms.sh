@@ -160,6 +160,69 @@ err="$(bash "$PM" send --from d --to a --type STATUS --summary "x" --file "$TMP/
 check "--file refuses a symlink (exit 2)" test "$rc" -eq 2
 rm -f "$TMP/link.jsonl"
 
+# Default --repo path creates status/ as 0700 and file as 0600 (CF #7).
+DREPO="$TMP/defrepo"; mkdir -p "$DREPO"; ( cd "$DREPO" && git init -q )
+bash "$PM" send --from dev --to qa --type STATUS --summary "default perms" --repo "$DREPO" >/dev/null; rc=$?
+check "default --repo send exits 0" test "$rc" -eq 0
+check "default status/ dir is 0700" test "$(stat -c '%a' "$DREPO/status" 2>/dev/null || stat -f '%Lp' "$DREPO/status")" = "700"
+check "default peer_comms.jsonl is 0600" test "$(stat -c '%a' "$DREPO/status/peer_comms.jsonl" 2>/dev/null || stat -f '%Lp' "$DREPO/status/peer_comms.jsonl")" = "600"
+
+# B2: read --tmp and rotate --tmp enforce symlink/mode checks on /tmp/agent-overwatch, per-repo dir, and file.
+bash "$PM" send --from dev --to qa --type STATUS --summary "tmp target" --tmp --repo "$RREPO" >/dev/null
+ln -s /etc/passwd "$TMPBASE/peer_comms.jsonl.bak"
+rm -f "$TMPBASE/peer_comms.jsonl"
+ln -s /etc/passwd "$TMPBASE/peer_comms.jsonl"
+err="$(bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "read --tmp refuses symlinked file (exit 2)" test "$rc" -eq 2
+err="$(bash "$PM" rotate --tmp --repo "$RREPO" --keep 1 2>&1)"; rc=$?
+check "rotate --tmp refuses symlinked file (exit 2)" test "$rc" -eq 2
+rm -f "$TMPBASE/peer_comms.jsonl" "$TMPBASE/peer_comms.jsonl.bak"
+
+# Wrong mode on file (0644) -> read --tmp & rotate --tmp refuse (exit 2).
+bash "$PM" send --from dev --to qa --type STATUS --summary "tmp mode" --tmp --repo "$RREPO" >/dev/null
+chmod 644 "$TMPBASE/peer_comms.jsonl"
+err="$(bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "read --tmp refuses group/world readable file (exit 2)" test "$rc" -eq 2
+check "read --tmp wrong-mode mentions group/world" contains "$err" "group/world"
+err="$(bash "$PM" rotate --tmp --repo "$RREPO" --keep 1 2>&1)"; rc=$?
+check "rotate --tmp refuses group/world readable file (exit 2)" test "$rc" -eq 2
+chmod 600 "$TMPBASE/peer_comms.jsonl"
+
+# Wrong mode on per-repo dir (0755) -> read --tmp & rotate --tmp refuse (exit 2).
+chmod 755 "$TMPBASE"
+err="$(bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "read --tmp refuses 0755 per-repo dir (exit 2)" test "$rc" -eq 2
+err="$(bash "$PM" rotate --tmp --repo "$RREPO" --keep 1 2>&1)"; rc=$?
+check "rotate --tmp refuses 0755 per-repo dir (exit 2)" test "$rc" -eq 2
+chmod 700 "$TMPBASE"
+
+# Wrong mode on /tmp/agent-overwatch (0755) -> read --tmp & rotate --tmp refuse (exit 2).
+chmod 755 /tmp/agent-overwatch
+err="$(bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "read --tmp refuses 0755 /tmp/agent-overwatch (exit 2)" test "$rc" -eq 2
+err="$(bash "$PM" rotate --tmp --repo "$RREPO" --keep 1 2>&1)"; rc=$?
+check "rotate --tmp refuses 0755 /tmp/agent-overwatch (exit 2)" test "$rc" -eq 2
+chmod 700 /tmp/agent-overwatch
+
+# Symlinked per-repo dir -> read --tmp & rotate --tmp refuse (exit 2).
+REAL_TMPBASE="$TMPBASE"
+mv "$REAL_TMPBASE" "${REAL_TMPBASE}.real"
+ln -s "${REAL_TMPBASE}.real" "$REAL_TMPBASE"
+err="$(bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "read --tmp refuses symlinked per-repo dir (exit 2)" test "$rc" -eq 2
+err="$(bash "$PM" rotate --tmp --repo "$RREPO" --keep 1 2>&1)"; rc=$?
+check "rotate --tmp refuses symlinked per-repo dir (exit 2)" test "$rc" -eq 2
+rm -f "$REAL_TMPBASE"
+rm -rf "${REAL_TMPBASE}.real" /tmp/agent-overwatch
+
+# rotate --file refuses symlinked parent dir.
+mkdir -p "$TMP/realdir"
+bash "$PM" send --from d --to a --type STATUS --summary "x" --file "$TMP/realdir/pc.jsonl" >/dev/null
+ln -s "$TMP/realdir" "$TMP/symdir"
+err="$(bash "$PM" rotate --file "$TMP/symdir/pc.jsonl" --keep 1 2>&1)"; rc=$?
+check "rotate --file refuses symlinked parent dir (exit 2)" test "$rc" -eq 2
+rm -rf "$TMP/symdir" "$TMP/realdir"
+
 # --------------------------------------------- concurrency: 20 parallel senders
 race_send() { # $1 = file, $2 = env prefix (e.g. PEER_MSG_NO_FLOCK=1)
   local f="$1" pref="$2" i
@@ -187,8 +250,99 @@ if $have_python3; then
 else
   ok "O_EXCL JSON validity check skipped (no python3)"
 fi
-check "no leftover lock files after races" \
-  test -z "$(find "$TMP" -name 'race_*.jsonl.lock*' 2>/dev/null)"
+check "no leftover O_EXCL or temp lock files after races" \
+  test -z "$(find "$TMP" \( -name 'race_*.jsonl.excl.lock*' -o -name '.race_*.jsonl.*' \) 2>/dev/null)"
+
+# B1: Concurrent send + rotate race (flock and O_EXCL): zero lost/corrupted lines.
+race_send_rotate() { # $1 = file, $2 = env prefix
+  local f="$1" pref="$2" i
+  : > "$f"
+  for i in $(seq 1 20); do
+    ( env "$pref" bash "$PM" send --from "sr$i" --to all --type STATUS \
+        --summary "sr-$i-$(printf '%080d' 0)" --file "$f" >/dev/null 2>&1 ) &
+    if (( i % 4 == 0 )); then
+      ( env "$pref" bash "$PM" rotate --keep 100 --file "$f" >/dev/null 2>&1 ) &
+    fi
+  done
+  wait
+}
+race_send_rotate "$TMP/sr_flock.jsonl" "PEER_MSG_NO_FLOCK=0"
+n="$(grep -c '^{' "$TMP/sr_flock.jsonl" || true)"
+check "flock send+rotate(--keep 100): 0 lost lines (got $n/20)" test "$n" -eq 20
+if $have_python3; then
+  python3 -c 'import json,sys; lines=[l for l in open(sys.argv[1]) if l.strip()]; assert len(lines)==20; [json.loads(l) for l in lines]' "$TMP/sr_flock.jsonl" 2>/dev/null
+  check "flock send+rotate: every line valid JSON" test $? -eq 0
+else
+  ok "flock send+rotate JSON check skipped (no python3)"
+fi
+race_send_rotate "$TMP/sr_excl.jsonl" "PEER_MSG_NO_FLOCK=1"
+n="$(grep -c '^{' "$TMP/sr_excl.jsonl" || true)"
+check "O_EXCL send+rotate(--keep 100): 0 lost lines (got $n/20)" test "$n" -eq 20
+if $have_python3; then
+  python3 -c 'import json,sys; lines=[l for l in open(sys.argv[1]) if l.strip()]; assert len(lines)==20; [json.loads(l) for l in lines]' "$TMP/sr_excl.jsonl" 2>/dev/null
+  check "O_EXCL send+rotate: every line valid JSON" test $? -eq 0
+else
+  ok "O_EXCL send+rotate JSON check skipped (no python3)"
+fi
+check "no leftover O_EXCL or temp files after send+rotate races" \
+  test -z "$(find "$TMP" \( -name 'sr_*.jsonl.excl.lock*' -o -name '.sr_*.jsonl.*' \) 2>/dev/null)"
+
+# B3 + CF #8: JSON parsing, forged embedded keys, literal --to, --tail 0, globbing, secret_in, need_arg.
+# Build a PATH without python3 so we verify BOTH python3 and the POSIX awk fallback!
+NOPY="$TMP/nopy-bin"; mkdir -p "$NOPY"
+IFS=: read -r -a _pdirs <<< "$PATH"
+for d in "${_pdirs[@]}"; do
+  [[ -d "$d" ]] || continue
+  for f in "$d"/*; do
+    b="${f##*/}"
+    [[ "$b" == python3* || -e "$NOPY/$b" || ! -x "$f" ]] && continue
+    ln -s "$f" "$NOPY/$b" 2>/dev/null
+  done
+done
+check "python3 hidden from fallback test PATH" test -z "$(PATH="$NOPY" command -v python3)"
+
+B3F="$TMP/b3.jsonl"
+bash "$PM" send --from 'dev"1' --to 'a\b,a+b' --type STATUS \
+  --summary 'he said "hi" \ end | saw "type":"HOLD" and "to":["evil"]' --file "$B3F" >/dev/null
+bash "$PM" send --from qa-1 --to 'qa-1' --type QA_VERDICT \
+  --summary 'clean verdict' --file "$B3F" >/dev/null
+
+run_b3_suite() { # $1 = label, $2 = PATH
+  local lbl="$1" p="$2" out
+  out="$(PATH="$p" bash "$PM" read --file "$B3F" --type HOLD)"
+  check "$lbl: forged \"type\":\"HOLD\" in summary does not match --type HOLD" test -z "$out"
+  out="$(PATH="$p" bash "$PM" read --file "$B3F" --type STATUS --compact)"
+  check "$lbl: --type STATUS matches real STATUS" contains "$out" 'he said "hi" \ end | saw "type":"HOLD" and "to":["evil"]'
+  check "$lbl: --compact preserves quotes/backslashes in from->to" contains "$out" 'dev"1->a\b,a+b STATUS'
+  out="$(PATH="$p" bash "$PM" read --file "$B3F" --to evil)"
+  check "$lbl: forged \"to\":[\"evil\"] in summary does not match --to evil" test -z "$out"
+  out="$(PATH="$p" bash "$PM" read --file "$B3F" --to 'qa.*')"
+  check "$lbl: regex metachar --to 'qa.*' treated literally (no match)" test -z "$out"
+  out="$(PATH="$p" bash "$PM" read --file "$B3F" --to 'a+b')"
+  check "$lbl: literal --to 'a+b' matches" contains "$out" '"type":"STATUS"'
+  out="$(PATH="$p" bash "$PM" read --file "$B3F" --to 'a\b')"
+  check "$lbl: literal --to 'a\\b' matches" contains "$out" '"type":"STATUS"'
+  out="$(PATH="$p" bash "$PM" read --file "$B3F" --tail 0)"
+  check "$lbl: --tail 0 produces empty output (no blank lines)" test -z "$out"
+}
+run_b3_suite "python3" "$PATH"
+run_b3_suite "awk-fallback" "$NOPY"
+
+# CF #8 checks: empty need_arg, secret_in on --from/--to/--model, globbing guard in --to.
+err="$(bash "$PM" send --from "" --to a --type STATUS --summary x --file "$B3F" 2>&1)"; rc=$?
+check "empty --from rejected (exit 1)" test "$rc" -eq 1
+err="$(bash "$PM" send --from "$FAKE_GH" --to a --type STATUS --summary x --file "$B3F" 2>&1)"; rc=$?
+check "secret in --from refused (exit 2)" test "$rc" -eq 2
+check "secret in --from not echoed" not_contains "$err" "$FAKE_GH"
+err="$(bash "$PM" send --from d --to "$FAKE_GH" --type STATUS --summary x --file "$B3F" 2>&1)"; rc=$?
+check "secret in --to refused (exit 2)" test "$rc" -eq 2
+err="$(bash "$PM" send --from d --to a --model "$FAKE_GH" --type STATUS --summary x --file "$B3F" 2>&1)"; rc=$?
+check "secret in --model refused (exit 2)" test "$rc" -eq 2
+
+GLOBD="$TMP/globdir"; mkdir -p "$GLOBD"; touch "$GLOBD/fileA" "$GLOBD/fileB"
+GF="$TMP/glob.jsonl"
+( cd "$GLOBD" && bash "$PM" send --from d --to '*,dev' --type STATUS --summary "glob check" --file "$GF" >/dev/null )
+check "--to '*' not expanded to filenames" contains "$(cat "$GF")" '"to":["*","dev"]'
 
 # ------------------------------------------ overwatch_watch.sh --peer-comms
 WB="$TMP/wbus.md"; printf '# bus\n' > "$WB"
@@ -215,6 +369,27 @@ printf '{"ts":"t","id":"msg-leak","from":"d","model":"","to":["a"],"type":"STATU
 out="$(bash "$WATCH" --once --state "$WSTATE" --allowlist /dev/null --bus "$WB" --peer-comms "$WPC")"
 check "watch redacts a secret-bearing peer message" contains "$out" "msg-leak <redacted: possible secret>"
 check "watch never prints the peer secret value" not_contains "$out" "$FAKE_GH"
+
+# B3: watch --peer-comms handles \" escapes, forged "type":"HOLD", escaped secrets, and secret ids.
+bash "$PM" send --from 'dev"1' --to 'a\b' --type STATUS --summary 'said "hi" \ forged "type":"HOLD"' --file "$WPC" >/dev/null
+out="$(bash "$WATCH" --once --state "$WSTATE" --allowlist /dev/null --bus "$WB" --peer-comms "$WPC")"
+check "watch PEER parses escaped quotes and real type" contains "$out" 'dev"1 -> a\b | STATUS said "hi" \ forged "type":"HOLD"'
+# Same check with awk fallback (no python3)
+bash "$PM" send --from 'dev"2' --to 'x\y' --type STATUS --summary 'awk "ok" \ "type":"HOLD"' --file "$WPC" >/dev/null
+out="$(PATH="$NOPY" bash "$WATCH" --once --state "$WSTATE" --allowlist /dev/null --bus "$WB" --peer-comms "$WPC")"
+check "watch PEER (awk fallback) parses escaped quotes and real type" contains "$out" 'dev"2 -> x\y | STATUS awk "ok" \ "type":"HOLD"'
+
+# Escaped password quote inside summary is unescaped and redacted (not truncated at \").
+printf '{"ts":"t","id":"msg-escsec","from":"d","model":"","to":["a"],"type":"STATUS","ref":"","summary":"PASSWORD=\\"SuperSecret99\\"","evidence_ref":""}\n' >> "$WPC"
+out="$(bash "$WATCH" --once --state "$WSTATE" --allowlist /dev/null --bus "$WB" --peer-comms "$WPC")"
+check "watch redacts escaped secret inside JSON summary" contains "$out" "msg-escsec <redacted: possible secret>"
+check "watch never prints escaped secret" not_contains "$out" "SuperSecret99"
+
+# Secret-bearing id is redacted (id itself never printed).
+printf '{"ts":"t","id":"%s","from":"d","model":"","to":["a"],"type":"STATUS","ref":"","summary":"ok","evidence_ref":""}\n' "$FAKE_GH" >> "$WPC"
+out="$(bash "$WATCH" --once --state "$WSTATE" --allowlist /dev/null --bus "$WB" --peer-comms "$WPC")"
+check "watch redacts secret-bearing peer id" contains "$out" "<redacted id: possible secret>"
+check "watch never prints secret-bearing peer id" not_contains "$out" "$FAKE_GH"
 
 # --state must not alias --peer-comms.
 err="$(bash "$WATCH" --once --state "$WPC" --bus "$WB" --peer-comms "$WPC" 2>&1)"; rc=$?

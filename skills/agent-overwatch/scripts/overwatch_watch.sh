@@ -280,9 +280,12 @@ seen_add() { # $1 = state var name, $2 = hash
   local n
   n="$(printf '%s' "$cur" | wc -w | tr -d ' ')"
   if [[ "$n" =~ ^[0-9]+$ ]] && (( n > SEEN_CAP )); then
-    cur="$(printf '%s' "$cur" | tr ' ' '\n' | tail -n "$SEEN_CAP" | tr '\n' ' ')"
+    cur="$(printf '%s\n' "$cur" | tr ' ' '\n' | grep -v '^$' | tail -n "$SEEN_CAP" | tr '\n' ' ')"
+    cur="${cur% }"
   fi
-  printf -v "$1" '%s' "${cur# }"
+  cur="${cur# }"
+  cur="${cur% }"
+  printf -v "$1" '%s' "$cur"
 }
 
 # ------------------------------- bus pass ------------------------------------
@@ -490,9 +493,222 @@ check_lease() {
 }
 
 # ---------------------------- peer-comms pass --------------------------------
-# Extract a top-level JSON string value for KEY from a single compact line.
+# POSIX awk top-level JSON object parser (fallback when python3 is absent).
+# Respects \" and \\ escapes and top-level nesting so forged key/value strings
+# inside summary (e.g. "type":"HOLD") never match.
+read -r -d '' PEER_JSON_AWK <<'AWK_EOF' || true
+function hexval(h,   i, c, v, res) {
+  res = 0
+  for (i = 1; i <= length(h); i++) {
+    c = substr(h, i, 1)
+    v = index("0123456789abcdef", tolower(c)) - 1
+    if (v < 0) return -1
+    res = res * 16 + v
+  }
+  return res
+}
+function skip_ws(s, p,   len, c) {
+  len = length(s)
+  while (p <= len) {
+    c = substr(s, p, 1)
+    if (c != " " && c != "\t" && c != "\r" && c != "\n") break
+    p++
+  }
+  return p
+}
+function parse_str(s, p,   len, out, c, e, h, cp) {
+  len = length(s)
+  p++
+  out = ""
+  while (p <= len) {
+    c = substr(s, p, 1)
+    if (c == "\"") { g_pos = p + 1; return out }
+    if (c == "\\") {
+      p++
+      if (p > len) break
+      e = substr(s, p, 1)
+      if (e == "\"" || e == "\\" || e == "/") out = out e
+      else if (e == "b") out = out "\b"
+      else if (e == "f") out = out "\f"
+      else if (e == "n") out = out "\n"
+      else if (e == "r") out = out "\r"
+      else if (e == "t") out = out "\t"
+      else if (e == "u" && p + 4 <= len) {
+        h = substr(s, p + 1, 4)
+        cp = hexval(h)
+        if (cp > 0 && cp < 128) out = out sprintf("%c", cp)
+        else if (cp >= 128 && cp < 2048) out = out sprintf("%c%c", 192 + int(cp/64), 128 + (cp % 64))
+        else if (cp >= 2048) out = out sprintf("%c%c%c", 224 + int(cp/4096), 128 + (int(cp/64) % 64), 128 + (cp % 64))
+        p += 4
+      } else {
+        out = out e
+      }
+      p++
+    } else {
+      out = out c
+      p++
+    }
+  }
+  g_pos = p
+  return out
+}
+function skip_val(s, p,   len, c, depth) {
+  len = length(s)
+  p = skip_ws(s, p)
+  if (p > len) { g_pos = p; return }
+  c = substr(s, p, 1)
+  if (c == "\"") { parse_str(s, p); return }
+  if (c == "{" || c == "[") {
+    depth = 0
+    while (p <= len) {
+      c = substr(s, p, 1)
+      if (c == "\"") { parse_str(s, p); p = g_pos; continue }
+      if (c == "{" || c == "[") depth++
+      else if (c == "}" || c == "]") {
+        depth--
+        if (depth == 0) { g_pos = p + 1; return }
+      }
+      p++
+    }
+    g_pos = p
+    return
+  }
+  while (p <= len) {
+    c = substr(s, p, 1)
+    if (c == "," || c == "}" || c == "]" || c == " " || c == "\t" || c == "\r" || c == "\n") break
+    p++
+  }
+  g_pos = p
+}
+function parse_str_array(s, p,   len, c, elem, count, csv) {
+  len = length(s)
+  p++
+  count = 0
+  csv = ""
+  while (p <= len) {
+    p = skip_ws(s, p)
+    if (p > len) break
+    c = substr(s, p, 1)
+    if (c == "]") { g_pos = p + 1; return csv }
+    if (c == ",") { p++; continue }
+    if (c == "\"") {
+      elem = parse_str(s, p)
+      p = g_pos
+      count++
+      csv = (count == 1) ? elem : (csv "," elem)
+    } else {
+      skip_val(s, p)
+      p = g_pos
+    }
+  }
+  g_pos = p
+  return csv
+}
+function parse_obj(s,   len, p, c, k, v) {
+  delete fields
+  len = length(s)
+  p = skip_ws(s, 1)
+  if (p > len || substr(s, p, 1) != "{") return 0
+  p++
+  while (p <= len) {
+    p = skip_ws(s, p)
+    if (p > len) break
+    c = substr(s, p, 1)
+    if (c == "}") return 1
+    if (c == ",") { p++; continue }
+    if (c != "\"") return 0
+    k = parse_str(s, p)
+    p = skip_ws(s, g_pos)
+    if (p > len || substr(s, p, 1) != ":") return 0
+    p = skip_ws(s, p + 1)
+    if (p > len) return 0
+    c = substr(s, p, 1)
+    if (c == "\"") {
+      v = parse_str(s, p)
+      p = g_pos
+      fields[k] = v
+    } else if (c == "[" && k == "to") {
+      fields[k] = parse_str_array(s, p)
+      p = g_pos
+    } else {
+      skip_val(s, p)
+      p = g_pos
+    }
+  }
+  return 0
+}
+function clean_line(v) {
+  gsub(/[\r\n]/, " ", v)
+  return v
+}
+{
+  if (!parse_obj($0)) next
+  if (ENVIRON["AO_MODE"] == "field") {
+    k = ENVIRON["AO_KEY"]
+    if (k in fields) printf "%s\n", fields[k]
+    exit
+  }
+  printf "%s\n%s\n%s\n%s\n%s\n",
+    clean_line(fields["id"]),
+    clean_line(fields["from"]),
+    clean_line(fields["to"]),
+    clean_line(fields["type"]),
+    clean_line(fields["summary"])
+  exit
+}
+AWK_EOF
+
+# Extract a top-level JSON value for KEY from a single compact line.
 peer_field() { # $1 = line, $2 = key
-  printf '%s' "$1" | sed -n "s/.*\"$2\":\"\\([^\"]*\\)\".*/\\1/p" | head -n1
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s\n' "$1" | python3 -c '
+import json, sys
+key = sys.argv[1]
+try:
+    obj = json.loads(sys.stdin.read())
+except Exception:
+    sys.exit(0)
+if not isinstance(obj, dict):
+    sys.exit(0)
+val = obj.get(key, "")
+if isinstance(val, list):
+    val = ",".join(str(x) for x in val)
+elif val is None:
+    val = ""
+else:
+    val = str(val)
+sys.stdout.write(val + "\n")
+' "$2" 2>/dev/null || true
+  else
+    printf '%s\n' "$1" | AO_MODE=field AO_KEY="$2" awk "$PEER_JSON_AWK" 2>/dev/null || true
+  fi
+}
+
+# Extract id, from, to, type, summary (one per line, newlines sanitized).
+peer_extract() { # $1 = line
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s\n' "$1" | python3 -c '
+import json, sys
+def s(v):
+    if isinstance(v, list):
+        v = ",".join(str(x) for x in v)
+    elif v is None:
+        v = ""
+    else:
+        v = str(v)
+    return v.replace("\r", " ").replace("\n", " ")
+try:
+    obj = json.loads(sys.stdin.read())
+except Exception:
+    obj = {}
+if not isinstance(obj, dict):
+    obj = {}
+for k in ("id", "from", "to", "type", "summary"):
+    sys.stdout.write(s(obj.get(k, "")) + "\n")
+' 2>/dev/null || printf '\n\n\n\n\n'
+  else
+    printf '%s\n' "$1" | AO_MODE=extract awk "$PEER_JSON_AWK" 2>/dev/null || printf '\n\n\n\n\n'
+  fi
 }
 
 check_peer_comms() {
@@ -521,17 +737,22 @@ check_peer_comms() {
       hh="$(printf '%s' "$line" | content_hash)"
       if seen_has "$S_SEEN_PEER" "$hh"; then continue; fi
       seen_add S_SEEN_PEER "$hh"
-      id="$(peer_field "$line" id)"
-      from="$(peer_field "$line" from)"
-      type="$(peer_field "$line" type)"
-      summary="$(peer_field "$line" summary)"
-      to="$(printf '%s' "$line" | sed -n 's/.*"to":\[\([^]]*\)\].*/\1/p' | tr -d '"')"
-      # Redact the whole line if any field looks like a secret (value never shown).
+      id=""; from=""; to=""; type=""; summary=""
+      {
+        IFS= read -r id || true
+        IFS= read -r from || true
+        IFS= read -r to || true
+        IFS= read -r type || true
+        IFS= read -r summary || true
+      } < <(peer_extract "$line")
+      # Redact the whole line if any field (or raw escaped JSON) looks like a secret.
       raw="${id} ${from} ${to} ${type} ${summary}"
-      if has_secret "$raw"; then
-        echo "PEER: ${id} <redacted: possible secret>"
+      if has_secret "$id"; then
+        printf 'PEER: <redacted id: possible secret>\n'
+      elif has_secret "$raw" || has_secret "$line"; then
+        printf 'PEER: %s <redacted: possible secret>\n' "${id:-<unknown>}"
       else
-        echo "PEER: ${id} ${from} -> ${to} | ${type} ${summary}"
+        printf 'PEER: %s %s -> %s | %s %s\n' "$id" "$from" "$to" "$type" "$summary"
       fi
     done < "$new"
   fi

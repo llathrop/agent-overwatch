@@ -506,10 +506,12 @@ if [[ "$REQUIRE_CROSS_MODEL_QA" == true ]]; then
   A_MODEL="$AUTHOR_MODEL"
   # Fall back to a RESULT header model (this branch) or the lease model.
   if [[ -z "$A_MODEL" && -n "$TARGET_QA_FILE" && -f "$TARGET_QA_FILE" ]]; then
-    RES_RE='^###[[:space:]]+\[[^]]*\][[:space:]]+([^>|]*\[model=[A-Za-z0-9._:/-]+\][^>|]*)[[:space:]]+->[^|]*\|[[:space:]]*RESULT'
+    RES_RE='^###[[:space:]]+\[[^]]*\][[:space:]]+([^>|]*\[model=[A-Za-z0-9._:/-]+\][^>|]*)[[:space:]]+->[^|]*\|[[:space:]]*RESULT[[:space:]]+([^[:space:]]+)@([0-9a-fA-F]{7,40})([[:space:]]|$)'
     while IFS= read -r rline || [[ -n "$rline" ]]; do
       [[ "$rline" == "###"* ]] || continue
       if [[ "$rline" =~ $RES_RE ]]; then
+        rbranch="${BASH_REMATCH[2]}"
+        [[ "$rbranch" == "$CURRENT_BRANCH" ]] || continue
         rm_model="$(extract_model "${BASH_REMATCH[1]}")"
         [[ -n "$rm_model" ]] && A_MODEL="$rm_model"
       fi
@@ -561,7 +563,7 @@ if [[ "$CHECK_HANDOFF" == true || "$HANDOFF_IN_DIFF" == true ]]; then
     ho_lineno=0
     while IFS= read -r hline || [[ -n "$hline" ]]; do
       ho_lineno=$((ho_lineno + 1))
-      if [[ "$hline" == *"|"* ]]; then
+      if [[ "$hline" =~ ^[[:space:]]*\| ]]; then
         # Pipe-delimited table row: check each cell.
         rest="$hline"
         cellno=0

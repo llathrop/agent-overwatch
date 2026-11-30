@@ -186,6 +186,19 @@ bash "$WATCH" "${DA[@]}" >/dev/null 2>&1
 check "state never stores the secret value" not_contains "$(cat "$HD/state")" "$FAKE_GH"
 check "state never stores a raw bus header" not_contains "$(cat "$HD/state")" "RESULT entryC"
 
+# CF #9: seen_add trimming (> SEEN_CAP=2000) strips trailing spaces (no blank lines on next trim).
+SC="$TMP/seencap"; mkdir -p "$SC"
+printf '### [2026-11-15 10:00:00 UTC] dev-1 -> all | STATUS cap-test\n' > "$SC/bus.md"
+{
+  printf 'offset=0\noffset_hash=\nlease_id=\nlease_warned=\nseen_bus='
+  seq -f 'h%g' 1 2001 | tr '\n' ' ' | sed 's/ $//'
+  printf '\nseen_sec=\nseen_peer=\nstreaks=\npeer_offset=\npeer_offset_hash=\n'
+} > "$SC/state"
+bash "$WATCH" --once --state "$SC/state" --allowlist /dev/null --bus "$SC/bus.md" >/dev/null
+seen_line="$(grep '^seen_bus=' "$SC/state")"
+check "seen_add trim leaves no trailing space" test "${seen_line% }" = "$seen_line"
+check "seen_add trim keeps exact SEEN_CAP=2000 tokens" test "$(printf '%s' "${seen_line#seen_bus=}" | wc -w | tr -d ' ')" -eq 2000
+
 # Process-tree timeout kill: a check that spawns an orphan child is fully killed.
 # Run detached (its own session) so the test harness is never in the signalled tree.
 PT="$TMP/ptree"; mkdir -p "$PT"; printf '# bus\n' > "$PT/bus.md"
@@ -436,6 +449,20 @@ check "status prints the runtime" contains "$out" "runtime=antigravity"
 bash "$LEASE" renew --id alpha --file "$MLF" >/dev/null
 check "renew preserves model" grep -qx 'model=claude-opus' "$MLF"
 check "renew preserves runtime" grep -qx 'runtime=antigravity' "$MLF"
+# B5: Claiming an expired lease or taking over under a new --id must NOT inherit previous model/runtime.
+bash "$LEASE" renew --id alpha --ttl 0 --file "$MLF" >/dev/null
+bash "$LEASE" claim --id beta --ttl 30 --file "$MLF" >/dev/null
+check "expired claim under new id clears prior model" test -z "$(grep '^model=' "$MLF")"
+check "expired claim under new id clears prior runtime" test -z "$(grep '^runtime=' "$MLF")"
+bash "$LEASE" claim --id beta --model gemini-pro --runtime antigravity --ttl 30 --file "$MLF" >/dev/null
+printf '# AGENT_BUS\n' > "$ML/bus.md"
+bash "$LEASE" claim --id gamma --takeover --file "$MLF" --bus "$ML/bus.md" >/dev/null
+check "--takeover without --model clears prior model" test -z "$(grep '^model=' "$MLF")"
+check "--takeover without --runtime clears prior runtime" test -z "$(grep '^runtime=' "$MLF")"
+bash "$LEASE" claim --id gamma --model gemini-pro --runtime antigravity --ttl 30 --file "$MLF" >/dev/null
+bash "$LEASE" claim --id delta --takeover --model claude-sonnet --file "$MLF" --bus "$ML/bus.md" >/dev/null
+check "--takeover with --model sets new model" grep -qx 'model=claude-sonnet' "$MLF"
+check "--takeover without --runtime does not inherit old runtime" test -z "$(grep '^runtime=' "$MLF")"
 # Unset model/runtime behaves exactly as before (no extra keys).
 MLF2="$ML/plain.lease"
 bash "$LEASE" claim --id beta --file "$MLF2" >/dev/null
@@ -475,7 +502,7 @@ check "re-run does not duplicate .gitignore line" test "$(grep -c '^AGENT_BUS.md
 mkdir -p "$I/pre"; printf '*.png' > "$I/pre/.gitignore"
 bash "$INIT" "$I/pre" >/dev/null 2>&1
 check "existing .gitignore kept and extended" \
-  test "$(cat "$I/pre/.gitignore")" = "$(printf '*.png\nAGENT_BUS.md\nstatus/peer_comms.jsonl\nstatus/.peer_comms.jsonl.*\nstatus/evidence/')"
+  test "$(cat "$I/pre/.gitignore")" = "$(printf '*.png\nAGENT_BUS.md\nstatus/peer_comms.jsonl\nstatus/peer_comms.jsonl.*\nstatus/.peer_comms.jsonl.*\nstatus/evidence/')"
 check "existing .gitignore keeps its first line" grep -qx '\*.png' "$I/pre/.gitignore"
 mkdir -p "$I/nobus"
 bash "$INIT" "$I/nobus" --no-bus >/dev/null 2>&1

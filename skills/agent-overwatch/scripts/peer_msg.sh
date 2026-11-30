@@ -79,7 +79,7 @@ refuse() { echo "[REFUSED] $*" >&2; exit 2; }
 
 need_arg() {
   local opt="$1"; shift
-  if [[ $# -lt 1 || "$1" == --* ]]; then
+  if [[ $# -lt 1 || -z "$1" || "$1" == --* ]]; then
     die "Option ${opt} requires a value. Run '$0 --help' for usage."
   fi
 }
@@ -225,6 +225,7 @@ assert_safe_node() { # $1 = path (must exist)
 }
 
 TOPLEVEL=""
+DEFAULT_PATH=false
 resolve_file() {
   if [[ -n "$FILE" ]]; then
     return 0
@@ -242,6 +243,7 @@ resolve_file() {
   TOPLEVEL="$(git -C "$REPO_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
   [[ -n "$TOPLEVEL" ]] || TOPLEVEL="$(cd "$REPO_DIR" && pwd)"
   FILE="$TOPLEVEL/status/peer_comms.jsonl"
+  DEFAULT_PATH=true
 }
 
 # Create the parent dir and file with the right modes, then assert safety.
@@ -251,19 +253,27 @@ ensure_file_for_write() {
   if [[ "$USE_TMP" == true ]]; then
     # Create /tmp/agent-overwatch and the per-repo dir as 0700, checking each hop.
     local parent="/tmp/agent-overwatch"
+    [[ ! -L "$parent" ]] || refuse "Refusing: $parent is a symlink"
     if [[ ! -e "$parent" ]]; then
       mkdir -m 700 -- "$parent" 2>/dev/null || mkdir -- "$parent" || die "cannot create $parent"
       chmod 700 -- "$parent" 2>/dev/null || true
     fi
     assert_safe_node "$parent"
+    [[ ! -L "$dir" ]] || refuse "Refusing: $dir is a symlink"
     if [[ ! -e "$dir" ]]; then
       mkdir -m 700 -- "$dir" 2>/dev/null || mkdir -- "$dir" || die "cannot create $dir"
       chmod 700 -- "$dir" 2>/dev/null || true
     fi
     assert_safe_node "$dir"
   else
-    [[ -d "$dir" ]] || mkdir -p -- "$dir" || die "cannot create $dir"
-    [[ -L "$dir" ]] && refuse "Refusing: $dir is a symlink"
+    [[ ! -L "$dir" ]] || refuse "Refusing: $dir is a symlink"
+    if [[ ! -d "$dir" ]]; then
+      mkdir -p -- "$dir" || die "cannot create $dir"
+      if [[ "$DEFAULT_PATH" == true ]]; then
+        chmod 700 -- "$dir" 2>/dev/null || true
+      fi
+    fi
+    [[ ! -L "$dir" ]] || refuse "Refusing: $dir is a symlink"
   fi
   if [[ ! -e "$FILE" ]]; then
     ( umask 077; : > "$FILE" ) || die "cannot create $FILE"
@@ -274,27 +284,56 @@ ensure_file_for_write() {
   [[ -w "$FILE" ]] || die "file is not writable: $FILE"
 }
 
-# For read/rotate the file may legitimately not exist yet.
+# For read/rotate the file may legitimately not exist yet, but any existing
+# node (or dangling symlink) along the path must pass safety checks.
 ensure_file_for_read() {
-  if [[ -L "$FILE" ]]; then refuse "Refusing: $FILE is a symlink"; fi
+  local dir
+  dir="$(dirname "$FILE")"
+  if [[ "$USE_TMP" == true ]]; then
+    local parent="/tmp/agent-overwatch"
+    if [[ -L "$parent" || -e "$parent" ]]; then
+      assert_safe_node "$parent"
+    fi
+    if [[ -L "$dir" || -e "$dir" ]]; then
+      assert_safe_node "$dir"
+    fi
+    if [[ -L "$FILE" || -e "$FILE" ]]; then
+      assert_safe_node "$FILE"
+    fi
+  else
+    [[ ! -L "$dir" ]] || refuse "Refusing: $dir is a symlink"
+    [[ ! -L "$FILE" ]] || refuse "Refusing: $FILE is a symlink"
+  fi
   return 0
 }
 
 # -----------------------------------------------------------------------------
-# Locking: flock when available, else an O_EXCL lockfile (bash noclobber), with a
-# bounded wait and stale reaping. Mirrors bus_append.sh so the same hosts work.
+# Locking: flock when available (on ${FILE}.flock, never unlinked), else an
+# O_EXCL lockfile (${FILE}.excl.lock, bash noclobber), with a bounded wait and
+# stale reaping. Separating the two filenames and never unlinking .flock avoids
+# inode-replacement races between waiters.
 # -----------------------------------------------------------------------------
 LOCK_FILE=""
 LOCK_TOKEN=""
 BREAK_FILE=""
+LOCK_KIND=""
 release_lock() {
   if [[ -n "$LOCK_FILE" && "$(cat -- "$LOCK_FILE" 2>/dev/null || true)" == "$LOCK_TOKEN" ]]; then
     rm -f -- "$LOCK_FILE"
   fi
   LOCK_FILE=""
 }
+release_any_lock() {
+  if [[ "$LOCK_KIND" == flock ]]; then
+    exec 9>&- 2>/dev/null || true
+    LOCK_KIND=""
+  else
+    release_lock
+    LOCK_KIND=""
+  fi
+}
 cleanup() {
-  release_lock
+  release_any_lock
   [[ -n "$BREAK_FILE" ]] && rm -f -- "$BREAK_FILE"
   return 0
 }
@@ -306,15 +345,17 @@ pid_alive() {
   return 1
 }
 
-# run_with_lock FD-REDIRECTED-FUNCTION: executes "$@" while holding the lock on
-# $FILE. The work function uses >>"$FILE" or rewrites $FILE itself.
 acquire_lock() {
-  local lock="${FILE}.lock"
   if [[ "${PEER_MSG_NO_FLOCK:-0}" != 1 ]] && command -v flock >/dev/null 2>&1; then
-    local wait tries=0
+    local flock_file="${FILE}.flock" wait tries=0 old_umask
+    [[ ! -L "$flock_file" ]] || refuse "Refusing: $flock_file is a symlink"
     wait="${PEER_MSG_LOCK_WAIT:-30}"
     [[ "$wait" =~ ^[0-9]+$ ]] || die "PEER_MSG_LOCK_WAIT must be an integer"
-    exec 9>>"$lock"
+    old_umask="$(umask)"
+    umask 077
+    exec 9>>"$flock_file"
+    umask "$old_umask"
+    if [[ "$USE_TMP" == true ]]; then assert_safe_node "$flock_file"; fi
     until flock -n -x 9 2>/dev/null; do
       tries=$((tries + 1))
       [[ "$tries" -le $((wait * 10)) ]] || die "Timed out after ${wait}s waiting for lock on $FILE"
@@ -323,6 +364,8 @@ acquire_lock() {
     LOCK_KIND=flock
     return 0
   fi
+  local lock="${FILE}.excl.lock"
+  [[ ! -L "$lock" ]] || refuse "Refusing: $lock is a symlink"
   local stale wait max_tries tries=0 same_bad=0 last_bad="" content
   stale="${PEER_MSG_LOCK_STALE:-60}"
   wait="${PEER_MSG_LOCK_WAIT:-30}"
@@ -349,7 +392,7 @@ acquire_lock() {
   }
   while :; do
     LOCK_TOKEN="$$ $(date +%s) ${RANDOM}${RANDOM}"
-    if ( set -o noclobber; printf '%s\n' "$LOCK_TOKEN" > "$lock" ) 2>/dev/null; then
+    if ( umask 077; set -o noclobber; printf '%s\n' "$LOCK_TOKEN" > "$lock" ) 2>/dev/null; then
       LOCK_FILE="$lock"; LOCK_KIND=excl; return 0
     fi
     tries=$((tries + 1))
@@ -368,15 +411,6 @@ acquire_lock() {
     fi
     sleep 0.1
   done
-}
-LOCK_KIND=""
-release_any_lock() {
-  if [[ "$LOCK_KIND" == flock ]]; then
-    exec 9>&- 2>/dev/null || true
-    rm -f -- "${FILE}.lock" 2>/dev/null || true
-  else
-    release_lock
-  fi
 }
 
 # -----------------------------------------------------------------------------
@@ -399,6 +433,9 @@ do_send() {
   no_newline "--ref" "$REF"
   no_newline "--evidence" "$EVIDENCE"
 
+  secret_in "from" "$FROM"
+  secret_in "to" "$TO"
+  secret_in "model" "$MODEL"
   secret_in "summary" "$SUMMARY"
   secret_in "ref" "$REF"
   secret_in "evidence" "$EVIDENCE"
@@ -407,16 +444,18 @@ do_send() {
     [[ "$MODEL" =~ ^[A-Za-z0-9._:/-]{1,64}$ ]] || die "--model must match ^[A-Za-z0-9._:/-]{1,64}$"
   fi
 
-  # Build the "to" JSON array by splitting on commas.
+  # Build the "to" JSON array by splitting on commas (no pathname globbing).
   local to_json="" first=true item
-  local IFS=','
-  for item in $TO; do
-    item="${item# }"; item="${item% }"
+  local -a to_items=()
+  IFS=',' read -r -a to_items <<< "$TO"
+  for item in ${to_items[@]+"${to_items[@]}"}; do
+    item="${item#"${item%%[![:space:]]*}"}"
+    item="${item%"${item##*[![:space:]]}"}"
     [[ -n "$item" ]] || continue
     if [[ "$first" == true ]]; then first=false; else to_json+=","; fi
     to_json+="\"$(json_escape "$item")\""
   done
-  unset IFS
+  [[ -n "$to_json" ]] || die "--to must contain at least one recipient"
 
   local ts id
   ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -437,69 +476,313 @@ do_send() {
 # -----------------------------------------------------------------------------
 # read
 # -----------------------------------------------------------------------------
-# Extract a top-level JSON string value for KEY from a single compact line.
+# POSIX awk top-level JSON object parser (fallback when python3 is absent).
+# Respects \" and \\ escapes and top-level nesting so forged key/value strings
+# inside summary (e.g. "type":"HOLD") never match, and filters --to literally.
+read -r -d '' PEER_JSON_AWK <<'AWK_EOF' || true
+function hexval(h,   i, c, v, res) {
+  res = 0
+  for (i = 1; i <= length(h); i++) {
+    c = substr(h, i, 1)
+    v = index("0123456789abcdef", tolower(c)) - 1
+    if (v < 0) return -1
+    res = res * 16 + v
+  }
+  return res
+}
+function skip_ws(s, p,   len, c) {
+  len = length(s)
+  while (p <= len) {
+    c = substr(s, p, 1)
+    if (c != " " && c != "\t" && c != "\r" && c != "\n") break
+    p++
+  }
+  return p
+}
+function parse_str(s, p,   len, out, c, e, h, cp) {
+  len = length(s)
+  p++
+  out = ""
+  while (p <= len) {
+    c = substr(s, p, 1)
+    if (c == "\"") { g_pos = p + 1; return out }
+    if (c == "\\") {
+      p++
+      if (p > len) break
+      e = substr(s, p, 1)
+      if (e == "\"" || e == "\\" || e == "/") out = out e
+      else if (e == "b") out = out "\b"
+      else if (e == "f") out = out "\f"
+      else if (e == "n") out = out "\n"
+      else if (e == "r") out = out "\r"
+      else if (e == "t") out = out "\t"
+      else if (e == "u" && p + 4 <= len) {
+        h = substr(s, p + 1, 4)
+        cp = hexval(h)
+        if (cp > 0 && cp < 128) out = out sprintf("%c", cp)
+        else if (cp >= 128 && cp < 2048) out = out sprintf("%c%c", 192 + int(cp/64), 128 + (cp % 64))
+        else if (cp >= 2048) out = out sprintf("%c%c%c", 224 + int(cp/4096), 128 + (int(cp/64) % 64), 128 + (cp % 64))
+        p += 4
+      } else {
+        out = out e
+      }
+      p++
+    } else {
+      out = out c
+      p++
+    }
+  }
+  g_pos = p
+  return out
+}
+function skip_val(s, p,   len, c, depth) {
+  len = length(s)
+  p = skip_ws(s, p)
+  if (p > len) { g_pos = p; return }
+  c = substr(s, p, 1)
+  if (c == "\"") { parse_str(s, p); return }
+  if (c == "{" || c == "[") {
+    depth = 0
+    while (p <= len) {
+      c = substr(s, p, 1)
+      if (c == "\"") { parse_str(s, p); p = g_pos; continue }
+      if (c == "{" || c == "[") depth++
+      else if (c == "}" || c == "]") {
+        depth--
+        if (depth == 0) { g_pos = p + 1; return }
+      }
+      p++
+    }
+    g_pos = p
+    return
+  }
+  while (p <= len) {
+    c = substr(s, p, 1)
+    if (c == "," || c == "}" || c == "]" || c == " " || c == "\t" || c == "\r" || c == "\n") break
+    p++
+  }
+  g_pos = p
+}
+function parse_to_array(s, p,   len, c, elem, count, csv) {
+  len = length(s)
+  p++
+  count = 0
+  csv = ""
+  delete to_elems
+  while (p <= len) {
+    p = skip_ws(s, p)
+    if (p > len) break
+    c = substr(s, p, 1)
+    if (c == "]") { g_pos = p + 1; to_count = count; return csv }
+    if (c == ",") { p++; continue }
+    if (c == "\"") {
+      elem = parse_str(s, p)
+      p = g_pos
+      count++
+      to_elems[count] = elem
+      csv = (count == 1) ? elem : (csv "," elem)
+    } else {
+      skip_val(s, p)
+      p = g_pos
+    }
+  }
+  g_pos = p
+  to_count = count
+  return csv
+}
+function parse_obj(s,   len, p, c, k, v) {
+  delete fields
+  delete to_elems
+  to_count = 0
+  len = length(s)
+  p = skip_ws(s, 1)
+  if (p > len || substr(s, p, 1) != "{") return 0
+  p++
+  while (p <= len) {
+    p = skip_ws(s, p)
+    if (p > len) break
+    c = substr(s, p, 1)
+    if (c == "}") return 1
+    if (c == ",") { p++; continue }
+    if (c != "\"") return 0
+    k = parse_str(s, p)
+    p = skip_ws(s, g_pos)
+    if (p > len || substr(s, p, 1) != ":") return 0
+    p = skip_ws(s, p + 1)
+    if (p > len) return 0
+    c = substr(s, p, 1)
+    if (c == "\"") {
+      v = parse_str(s, p)
+      p = g_pos
+      fields[k] = v
+    } else if (c == "[" && k == "to") {
+      fields[k] = parse_to_array(s, p)
+      p = g_pos
+    } else {
+      skip_val(s, p)
+      p = g_pos
+    }
+  }
+  return 0
+}
+BEGIN {
+  mode = ENVIRON["AO_MODE"]
+  since = ENVIRON["AO_SINCE"]
+  ftype = ENVIRON["AO_FILTER_TYPE"]
+  fto = ENVIRON["AO_FILTER_TO"]
+  tail_n = ENVIRON["AO_TAIL_N"]
+  compact = ENVIRON["AO_COMPACT"]
+  since_seen = (since == "") ? 1 : 0
+  m = 0
+}
+{
+  if ($0 == "" || substr($0, 1, 1) != "{") next
+  if (!parse_obj($0)) next
+  if (mode == "field") {
+    k = ENVIRON["AO_KEY"]
+    if (k in fields) printf "%s\n", fields[k]
+    exit
+  }
+  if (!since_seen) {
+    if (fields["id"] == since) since_seen = 1
+    next
+  }
+  if (ftype != "" && fields["type"] != ftype) next
+  if (fto != "") {
+    to_ok = 0
+    for (i = 1; i <= to_count; i++) {
+      if (to_elems[i] == fto) { to_ok = 1; break }
+    }
+    if (!to_ok) next
+  }
+  m++
+  if (compact == "true") {
+    ev = (fields["evidence_ref"] != "") ? (" (" fields["evidence_ref"] ")") : ""
+    out_lines[m] = sprintf("[%s] %s %s->%s %s %s | %s%s",
+      fields["ts"], fields["id"], fields["from"], fields["to"],
+      fields["type"], fields["ref"], fields["summary"], ev)
+  } else {
+    out_lines[m] = $0
+  }
+}
+END {
+  if (mode == "field") exit
+  if (tail_n != "") {
+    tn = tail_n + 0
+    if (tn <= 0) exit
+    start = (m > tn) ? (m - tn + 1) : 1
+  } else {
+    start = 1
+  }
+  for (i = start; i <= m; i++) {
+    printf "%s\n", out_lines[i]
+  }
+}
+AWK_EOF
+
+# Extract a top-level JSON value for KEY from a single compact line.
 json_field() { # $1 = line, $2 = key
-  printf '%s' "$1" | sed -n "s/.*\"$2\":\"\\([^\"]*\\)\".*/\\1/p" | head -n1
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s\n' "$1" | python3 -c '
+import json, sys
+key = sys.argv[1]
+try:
+    obj = json.loads(sys.stdin.read())
+except Exception:
+    sys.exit(0)
+if not isinstance(obj, dict):
+    sys.exit(0)
+val = obj.get(key, "")
+if isinstance(val, list):
+    val = ",".join(str(x) for x in val)
+elif val is None:
+    val = ""
+else:
+    val = str(val)
+sys.stdout.write(val + "\n")
+' "$2" 2>/dev/null || true
+  else
+    printf '%s\n' "$1" | AO_MODE=field AO_KEY="$2" awk "$PEER_JSON_AWK" 2>/dev/null || true
+  fi
 }
 
 do_read() {
-  resolve_file
-  ensure_file_for_read
-  [[ -f "$FILE" ]] || return 0
-
   if [[ -n "$TAIL_N" ]]; then
     [[ "$TAIL_N" =~ ^[0-9]+$ ]] || die "--tail must be a non-negative integer"
   fi
-
-  local tmp line id since_seen=false matched=""
-  # Collect matching lines (respecting --since / --to / --type) preserving order.
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    [[ -n "$line" ]] || continue
-    [[ "$line" == \{* ]] || continue
-    if [[ -n "$SINCE" ]]; then
-      if [[ "$since_seen" != true ]]; then
-        id="$(json_field "$line" id)"
-        if [[ "$id" == "$SINCE" ]]; then since_seen=true; fi
-        continue
-      fi
-    fi
-    if [[ -n "$FILTER_TYPE" ]]; then
-      [[ "$(json_field "$line" type)" == "$FILTER_TYPE" ]] || continue
-    fi
-    if [[ -n "$FILTER_TO" ]]; then
-      # match recipient inside the "to":[...] array
-      printf '%s' "$line" | grep -qE "\"to\":\\[[^]]*\"$FILTER_TO\"" || continue
-    fi
-    matched+="${line}"$'\n'
-  done < "$FILE"
-
-  [[ -n "$matched" ]] || return 0
-
-  if [[ -n "$TAIL_N" ]]; then
-    matched="$(printf '%s' "$matched" | tail -n "$TAIL_N")"
-    matched="${matched}"$'\n'
+  resolve_file
+  ensure_file_for_read
+  [[ -f "$FILE" ]] || return 0
+  if [[ -n "$TAIL_N" && "$TAIL_N" -eq 0 ]]; then
+    return 0
   fi
 
-  if [[ "$COMPACT" == true ]]; then
-    # [ts] id from->to TYPE ref | summary (evidence)
-    printf '%s' "$matched" | while IFS= read -r line || [[ -n "$line" ]]; do
-      [[ -n "$line" ]] || continue
-      local c_ts c_id c_from c_type c_ref c_sum c_ev c_to
-      c_ts="$(json_field "$line" ts)"
-      c_id="$(json_field "$line" id)"
-      c_from="$(json_field "$line" from)"
-      c_type="$(json_field "$line" type)"
-      c_ref="$(json_field "$line" ref)"
-      c_sum="$(json_field "$line" summary)"
-      c_ev="$(json_field "$line" evidence_ref)"
-      c_to="$(printf '%s' "$line" | sed -n 's/.*"to":\[\([^]]*\)\].*/\1/p' | tr -d '"')"
-      local ev_part=""
-      [[ -n "$c_ev" ]] && ev_part=" (${c_ev})"
-      printf '[%s] %s %s->%s %s %s | %s%s\n' \
-        "$c_ts" "$c_id" "$c_from" "$c_to" "$c_type" "$c_ref" "$c_sum" "$ev_part"
-    done
+  if command -v python3 >/dev/null 2>&1; then
+    AO_SINCE="$SINCE" AO_FILTER_TYPE="$FILTER_TYPE" AO_FILTER_TO="$FILTER_TO" \
+      AO_TAIL_N="$TAIL_N" AO_COMPACT="$COMPACT" \
+      python3 -c '
+import json, os, sys
+
+since = os.environ.get("AO_SINCE", "")
+ftype = os.environ.get("AO_FILTER_TYPE", "")
+fto = os.environ.get("AO_FILTER_TO", "")
+tail_s = os.environ.get("AO_TAIL_N", "")
+compact = os.environ.get("AO_COMPACT", "false") == "true"
+
+since_seen = (since == "")
+matched = []
+with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as fh:
+    for raw in fh:
+        line = raw.rstrip("\r\n")
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if not since_seen:
+            if str(obj.get("id", "")) == since:
+                since_seen = True
+            continue
+        if ftype and str(obj.get("type", "")) != ftype:
+            continue
+        if fto:
+            to_val = obj.get("to", [])
+            if not isinstance(to_val, list) or fto not in [str(x) for x in to_val]:
+                continue
+        matched.append((line, obj))
+
+if tail_s:
+    tn = int(tail_s)
+    if tn <= 0:
+        sys.exit(0)
+    matched = matched[-tn:]
+
+for line, obj in matched:
+    if compact:
+        to_val = obj.get("to", [])
+        to_csv = ",".join(str(x) for x in to_val) if isinstance(to_val, list) else str(to_val or "")
+        ev = str(obj.get("evidence_ref", "") or "")
+        ev_part = " (" + ev + ")" if ev else ""
+        sys.stdout.write("[%s] %s %s->%s %s %s | %s%s\n" % (
+            str(obj.get("ts", "") or ""),
+            str(obj.get("id", "") or ""),
+            str(obj.get("from", "") or ""),
+            to_csv,
+            str(obj.get("type", "") or ""),
+            str(obj.get("ref", "") or ""),
+            str(obj.get("summary", "") or ""),
+            ev_part,
+        ))
+    else:
+        sys.stdout.write(line + "\n")
+' "$FILE"
   else
-    printf '%s' "$matched"
+    AO_MODE=read AO_SINCE="$SINCE" AO_FILTER_TYPE="$FILTER_TYPE" AO_FILTER_TO="$FILTER_TO" \
+      AO_TAIL_N="$TAIL_N" AO_COMPACT="$COMPACT" \
+      awk "$PEER_JSON_AWK" "$FILE"
   fi
   return 0
 }
@@ -512,9 +795,13 @@ do_rotate() {
   resolve_file
   ensure_file_for_read
   [[ -f "$FILE" ]] || return 0
-  acquire_lock
   local dir tmp
   dir="$(dirname "$FILE")"
+  [[ ! -L "$dir" ]] || refuse "Refusing: $dir is a symlink"
+  [[ -d "$dir" ]] || die "parent directory does not exist: $dir"
+  acquire_lock
+  ensure_file_for_read
+  [[ -f "$FILE" ]] || { release_any_lock; return 0; }
   tmp="$(mktemp "$dir/.peer_comms.jsonl.XXXXXX")" || { release_any_lock; die "mktemp failed in $dir"; }
   chmod 600 -- "$tmp" 2>/dev/null || true
   if ! tail -n "$KEEP" -- "$FILE" > "$tmp" || ! mv -f -- "$tmp" "$FILE"; then

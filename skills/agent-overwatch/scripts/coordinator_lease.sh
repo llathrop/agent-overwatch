@@ -160,9 +160,14 @@ write_lease() { # $1 = since
   dir="$(dirname "$FILE")"
   mkdir -p "$dir" || { echo "[ERROR] cannot create $dir" >&2; exit 1; }
   tmp="$(mktemp "$dir/.coordinator.lease.XXXXXX")" || { echo "[ERROR] mktemp failed in $dir" >&2; exit 1; }
-  # Given --model/--runtime (or env) win; otherwise preserve any value already
-  # on the lease so a plain renew does not drop them.
-  mdl="${MODEL:-$L_MODEL}"; rtm="${RUNTIME:-$L_RUNTIME}"
+  # Given --model/--runtime (or env) win. Preserve prior lease values ONLY when
+  # the same holder is renewing/re-claiming; a new holder taking over or claiming
+  # an expired lease must not inherit the previous holder's model/runtime.
+  if [[ "$L_ID" == "$ID" ]]; then
+    mdl="${MODEL:-$L_MODEL}"; rtm="${RUNTIME:-$L_RUNTIME}"
+  else
+    mdl="$MODEL"; rtm="$RUNTIME"
+  fi
   local body
   body="$(printf 'id=%s\nsince=%s\nlast_seen=%s\nttl_min=%s\nlast_seen_epoch=%s\n' \
     "$ID" "$1" "$(now_ts)" "$TTL" "$(now_epoch)")"
