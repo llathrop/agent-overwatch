@@ -2,11 +2,12 @@
 
 **Last Updated:** `<YYYY-MM-DD HH:MM UTC>`  
 **Active Integration Branch:** `<branch-name>` (e.g., `main` or `epic/<feature-name>`)  
-**Overall System Status:** `<STATUS_BADGE>` (e.g., `GREEN` / `YELLOW - In Migration` / `RED - Incident`)
+**Overall System Status:** `<STATUS_BADGE>` (e.g., `GREEN` / `YELLOW - In Migration` / `RED - Incident`)  
+**Skills Used *(optional)*:** `agent-overwatch` (`skills/agent-overwatch/SKILL.md`)
 
-> **Purpose:** This file is the single source of truth for repository state, workstream status, and inter-agent handoffs. Any newly spawned agent (or human engineer) must read this file first to resume or coordinate work without context loss. Keep this document current on every significant state change or milestone.
+> **Purpose:** Single source of truth for repository state, workstream status, and inter-agent handoffs. New sessions read this first to orient quickly. Keep updated at milestones.
 
-> **Size caps:** keep each cell/bullet ≤ 200 chars; push detail to AGENT_BUS.md; whole file ≤ ~150 lines.
+> **Size caps:** keep each cell/bullet ≤ 200 chars; push detail to `AGENT_BUS.md` / `status/evidence/`; whole file ≤ ~150 lines.
 
 ---
 
