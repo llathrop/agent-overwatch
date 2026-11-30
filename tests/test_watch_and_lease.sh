@@ -130,6 +130,90 @@ check "check output with a secret is redacted" not_contains "$out" "$FAKE_GH"
 out="$(bash "$WATCH" --bogus 2>&1)"; rc=$?
 check "unknown option exits 2" test "$rc" -eq 2
 
+# ------------------------------------------------ watch: hardening additions
+# --state must not alias --bus.
+err="$(bash "$WATCH" --once --state "$W/AGENT_BUS.md" --bus "$W/AGENT_BUS.md" 2>&1)"; rc=$?
+check "watch refuses --state == --bus (exit 2)" test "$rc" -eq 2
+check "state==bus refusal is explained" contains "$err" "same path as --bus"
+
+# Per-check failure streaks: streak marker appears only once a streak exceeds 1,
+# keeping the "CHECK-FAIL <n>: " prefix byte-for-byte intact for pass 1.
+HS="$TMP/streak"; mkdir -p "$HS"; printf '# bus\n' > "$HS/bus.md"
+SA=(--once --state "$HS/state" --allowlist /dev/null --bus "$HS/bus.md")
+out="$(bash "$WATCH" "${SA[@]}" --check 'false')"
+check "first failure has no streak marker" contains "$out" "CHECK-FAIL 1: (exit 1, no output)"
+check "first failure omits [streak=" not_contains "$out" "[streak="
+out="$(bash "$WATCH" "${SA[@]}" --check 'false')"
+check "second consecutive failure shows streak=2" contains "$out" "CHECK-FAIL 1: [streak=2]"
+out="$(bash "$WATCH" "${SA[@]}" --check 'false')"
+check "third consecutive failure shows streak=3" contains "$out" "CHECK-FAIL 1: [streak=3]"
+# A success resets the streak; the next failure is back to no marker.
+bash "$WATCH" "${SA[@]}" --check 'true' >/dev/null
+out="$(bash "$WATCH" "${SA[@]}" --check 'false')"
+check "streak resets after a passing run" contains "$out" "CHECK-FAIL 1: (exit 1, no output)"
+check "streak marker gone after reset" not_contains "$out" "[streak="
+
+# Content-hash dedup across a rewrite: previously-seen headers are not re-emitted
+# when a prefix change forces a rescan from the top; genuinely new ones are.
+HD="$TMP/dedup"; mkdir -p "$HD"
+cat > "$HD/bus.md" <<'EOF'
+### [2026-11-15 10:00:00 UTC] dev-1 -> qa-1 | RESULT entryA
+- a
+### [2026-11-15 10:01:00 UTC] dev-1 -> qa-1 | RESULT entryB
+- b
+EOF
+DA=(--once --state "$HD/state" --allowlist /dev/null --bus "$HD/bus.md")
+out="$(bash "$WATCH" "${DA[@]}")"
+check "dedup: first pass emits A" contains "$out" "RESULT entryA"
+check "dedup: first pass emits B" contains "$out" "RESULT entryB"
+cat > "$HD/bus.md" <<'EOF'
+# a changed first line forces a prefix-hash rescan
+### [2026-11-15 10:00:00 UTC] dev-1 -> qa-1 | RESULT entryA
+- a
+### [2026-11-15 10:01:00 UTC] dev-1 -> qa-1 | RESULT entryB
+- b
+### [2026-11-15 10:02:00 UTC] dev-1 -> qa-1 | RESULT entryC
+- c
+EOF
+out="$(bash "$WATCH" "${DA[@]}")"
+check "dedup: rewrite re-emits only the new entry C" contains "$out" "RESULT entryC"
+check "dedup: already-seen entry A not re-emitted" not_contains "$out" "RESULT entryA"
+check "dedup: already-seen entry B not re-emitted" not_contains "$out" "RESULT entryB"
+
+# state stores only hashes/counters (never raw log lines or secrets).
+printf '\n### [2026-11-15 12:00:00 UTC] dev-9 -> all | RESULT leak\n- token %s\n' "$FAKE_GH" >> "$HD/bus.md"
+bash "$WATCH" "${DA[@]}" >/dev/null 2>&1
+check "state never stores the secret value" not_contains "$(cat "$HD/state")" "$FAKE_GH"
+check "state never stores a raw bus header" not_contains "$(cat "$HD/state")" "RESULT entryC"
+
+# Process-tree timeout kill: a check that spawns an orphan child is fully killed.
+# Run detached (its own session) so the test harness is never in the signalled tree.
+PT="$TMP/ptree"; mkdir -p "$PT"; printf '# bus\n' > "$PT/bus.md"
+cat > "$PT/run.sh" <<EOF
+#!/usr/bin/env bash
+pkill -u "\$(id -u)" -f 'sleep 53' 2>/dev/null; sleep 0.2
+out="\$(bash "$WATCH" --once --state "$PT/state" --allowlist /dev/null --bus "$PT/bus.md" --check-timeout 1 --check 'sleep 53 & sleep 53')"
+rc=\$?
+sleep 1
+{ echo "rc=\$rc"; echo "out=\$out"; echo "leftover=\$(pgrep -u "\$(id -u)" -f 'sleep 53' | wc -l | tr -d ' ')"; } > "$PT/result"
+pkill -u "\$(id -u)" -f 'sleep 53' 2>/dev/null
+EOF
+chmod +x "$PT/run.sh"
+if command -v setsid >/dev/null 2>&1; then
+  setsid bash "$PT/run.sh" </dev/null >/dev/null 2>&1 &
+  ptpid=$!
+  wait "$ptpid" 2>/dev/null
+  res="$(cat "$PT/result" 2>/dev/null)"
+  check "process-tree kill: watcher exits 0" contains "$res" "rc=0"
+  check "process-tree kill: reports a timeout CHECK-FAIL" contains "$res" "timed out after 1s"
+  check "process-tree kill: no orphan sleep survives" contains "$res" "leftover=0"
+else
+  ok "process-tree kill test skipped (no setsid)"
+  ok "process-tree kill timeout skipped (no setsid)"
+  ok "process-tree kill orphan skipped (no setsid)"
+fi
+cd "$W" || exit 1
+
 # --------------------------------------------------------------------- lease
 L="$TMP/lease"; mkdir -p "$L"; cd "$L" || exit 1
 printf '# AGENT_BUS\n' > AGENT_BUS.md
@@ -339,6 +423,35 @@ PATH="$NOFLOCK" bash "$LEASE" renew --id solo --file "$SL" >/dev/null 2>&1; rc=$
 check "lock older than the stale age is reaped even with a live pid" test "$rc" -eq 0
 rm -f "$SL.excl.lock"
 
+# ------------------------------------------------ lease: --model / --runtime
+ML="$TMP/mlease"; mkdir -p "$ML"; MLF="$ML/coordinator.lease"
+bash "$LEASE" claim --id alpha --model claude-opus --runtime antigravity --file "$MLF" >/dev/null; rc=$?
+check "claim with --model/--runtime exits 0" test "$rc" -eq 0
+check "lease stores the model key" grep -qx 'model=claude-opus' "$MLF"
+check "lease stores the runtime key" grep -qx 'runtime=antigravity' "$MLF"
+out="$(bash "$LEASE" status --id alpha --file "$MLF")"
+check "status prints the model" contains "$out" "model=claude-opus"
+check "status prints the runtime" contains "$out" "runtime=antigravity"
+# A plain renew (no flags) preserves the stored model/runtime.
+bash "$LEASE" renew --id alpha --file "$MLF" >/dev/null
+check "renew preserves model" grep -qx 'model=claude-opus' "$MLF"
+check "renew preserves runtime" grep -qx 'runtime=antigravity' "$MLF"
+# Unset model/runtime behaves exactly as before (no extra keys).
+MLF2="$ML/plain.lease"
+bash "$LEASE" claim --id beta --file "$MLF2" >/dev/null
+check "no model key when --model unset" test -z "$(grep '^model=' "$MLF2")"
+check "no runtime key when --runtime unset" test -z "$(grep '^runtime=' "$MLF2")"
+# AO_MODEL / AO_RUNTIME env defaults are honored.
+AO_MODEL=claude-sonnet AO_RUNTIME=cli bash "$LEASE" claim --id gamma --file "$ML/env.lease" >/dev/null
+check "AO_MODEL env sets model" grep -qx 'model=claude-sonnet' "$ML/env.lease"
+check "AO_RUNTIME env sets runtime" grep -qx 'runtime=cli' "$ML/env.lease"
+# Invalid model/runtime rejected (exit 2); single-line safety.
+bash "$LEASE" claim --id g --model 'a=b' --file "$ML/bad.lease" >/dev/null 2>&1; rc=$?
+check "invalid --model rejected (exit 2)" test "$rc" -eq 2
+bash "$LEASE" claim --id g --runtime 'r|x' --file "$ML/bad.lease" >/dev/null 2>&1; rc=$?
+check "invalid --runtime rejected (exit 2)" test "$rc" -eq 2
+check "rejected model/runtime wrote no lease" test ! -e "$ML/bad.lease"
+
 # ---------------------------------------------------------- init_workspace.sh
 I="$TMP/init"
 out="$(bash "$INIT" "$I/dry" --dry-run 2>&1)"; rc=$?
@@ -362,7 +475,8 @@ check "re-run does not duplicate .gitignore line" test "$(grep -c '^AGENT_BUS.md
 mkdir -p "$I/pre"; printf '*.png' > "$I/pre/.gitignore"
 bash "$INIT" "$I/pre" >/dev/null 2>&1
 check "existing .gitignore kept and extended" \
-  test "$(cat "$I/pre/.gitignore")" = "$(printf '*.png\nAGENT_BUS.md')"
+  test "$(cat "$I/pre/.gitignore")" = "$(printf '*.png\nAGENT_BUS.md\nstatus/peer_comms.jsonl\nstatus/.peer_comms.jsonl.*\nstatus/evidence/')"
+check "existing .gitignore keeps its first line" grep -qx '\*.png' "$I/pre/.gitignore"
 mkdir -p "$I/nobus"
 bash "$INIT" "$I/nobus" --no-bus >/dev/null 2>&1
 check "--no-bus skips AGENT_BUS.md and its ignore line" test ! -e "$I/nobus/AGENT_BUS.md" -a ! -e "$I/nobus/.gitignore"

@@ -8,8 +8,14 @@
 #   BUS: <bus header>                       new "### [YYYY-MM-DD ...]" entry
 #   SECRET? <file>:<line> <pattern-name>    possible secret (content NEVER shown)
 #   CHECK-FAIL <n>: <last output line>      --check number <n> exited non-zero
+#   CHECK-FAIL <n>: [streak=<k>] <line>     same check failing k>1 times in a row
 #   LEASE stale: <id> last_seen <ts>        coordinator lease has expired
 #   LEASE holder changed: <old> -> <new>    lease moved to a different id
+#   PEER: <id> <from> -> <to> | <type> <s>  new peer_comms.jsonl control message
+#
+# Seen bus entries, secret hits and peer messages are content-hashed in the
+# state file (hashes only, never raw lines or secret text), so a truncated or
+# rewritten log is never re-emitted.
 #
 # Exits 0 on every normal run (2 on usage errors). In --once mode it prints
 # nothing when nothing is new.
@@ -20,11 +26,14 @@ BUS="./AGENT_BUS.md"
 STATE=".overwatch/watch.state"
 ALLOWLIST=".overwatch/secret-allowlist"
 LEASE=""
+PEER_COMMS=""
 INTERVAL=120
 ONCE=false
 SINCE_NOW=false
 CHECK_TIMEOUT=60
 CHECKS=()
+# Cap the number of remembered content hashes so watch.state stays bounded.
+SEEN_CAP=2000
 
 show_help() {
   cat <<'EOF'
@@ -49,11 +58,17 @@ Options:
                       Each pattern is tested against the matched text and, for
                       key=value hits, against the value alone.
   --lease FILE        Coordinator lease (default: <bus dir>/status/coordinator.lease).
+  --peer-comms PATH   Peer control-plane JSONL (peer_comms.jsonl) to follow.
+                      New messages print: PEER: <id> <from> -> <to> | <type> <summary>
+                      (redacted if a field matches a secret pattern).
   --since-now         With no state yet, start at the current end of the bus
                       instead of reporting every existing header.
   -h, --help          Show this help.
 
-Output prefixes: "BUS: ", "SECRET? ", "CHECK-FAIL ", "LEASE ".
+Output prefixes: "BUS: ", "SECRET? ", "CHECK-FAIL ", "LEASE ", "PEER: ".
+The --state file is refused if it resolves to the same path as --bus or
+--peer-comms. Seen bus entries, secret hits and peer messages are content-hashed
+in the state file (hashes only) so a truncated or rewritten log is not re-emitted.
 Example (background watcher / plain loop):
   overwatch_watch.sh --interval 120 --check 'curl -fsS http://localhost:8080/health'
 EOF
@@ -66,7 +81,7 @@ while [[ $# -gt 0 ]]; do
     -h|--help) show_help; exit 0 ;;
     --once) ONCE=true; shift ;;
     --since-now) SINCE_NOW=true; shift ;;
-    --bus|--state|--interval|--check|--allowlist|--lease|--check-timeout)
+    --bus|--state|--interval|--check|--allowlist|--lease|--check-timeout|--peer-comms)
       [[ $# -ge 2 ]] || die_usage "$1 requires a value"
       case "$1" in
         --bus) BUS="$2" ;;
@@ -76,6 +91,7 @@ while [[ $# -gt 0 ]]; do
         --allowlist) ALLOWLIST="$2" ;;
         --lease) LEASE="$2" ;;
         --check-timeout) CHECK_TIMEOUT="$2" ;;
+        --peer-comms) PEER_COMMS="$2" ;;
       esac
       shift 2 ;;
     *) die_usage "Unknown argument: $1" ;;
@@ -85,6 +101,30 @@ done
 [[ "$INTERVAL" =~ ^[0-9]+$ && "$INTERVAL" -ge 1 ]] || die_usage "--interval must be a positive integer"
 [[ "$CHECK_TIMEOUT" =~ ^[0-9]+$ && "$CHECK_TIMEOUT" -ge 1 ]] || die_usage "--check-timeout must be a positive integer"
 [[ -n "$LEASE" ]] || LEASE="$(dirname "$BUS")/status/coordinator.lease"
+
+# Canonicalize a path for identity comparison (resolves symlinks/.. when the
+# file exists; otherwise normalizes the parent dir + basename).
+canon_path() { # $1 = path -> canonical path (best effort, portable)
+  local p="$1" d b
+  if [[ -e "$p" ]]; then
+    d="$(cd "$(dirname "$p")" 2>/dev/null && pwd -P)" || { printf '%s' "$p"; return; }
+    b="$(basename "$p")"
+    printf '%s/%s' "$d" "$b"
+  else
+    d="$(cd "$(dirname "$p")" 2>/dev/null && pwd -P)" || d="$(dirname "$p")"
+    printf '%s/%s' "$d" "$(basename "$p")"
+  fi
+}
+
+# The state file must never alias the bus or the peer-comms file: a watcher that
+# wrote its offsets over the log it watches would corrupt the log.
+STATE_CANON="$(canon_path "$STATE")"
+if [[ "$STATE_CANON" == "$(canon_path "$BUS")" ]]; then
+  die_usage "--state must not be the same path as --bus ($STATE)"
+fi
+if [[ -n "$PEER_COMMS" && "$STATE_CANON" == "$(canon_path "$PEER_COMMS")" ]]; then
+  die_usage "--state must not be the same path as --peer-comms ($STATE)"
+fi
 
 # -----------------------------------------------------------------------------
 # Secret patterns: "name|flags|ERE". Same family as verify_atomic_branch.sh,
@@ -134,10 +174,13 @@ allowlisted() { # $1 = text
   printf '%s\n' "$1" | grep -qE -f "$ALLOW_CLEAN" 2>/dev/null
 }
 
-# Scan a file; print "SECRET? <label>:<line+base> <name>" per non-allowlisted hit.
-# Also records hit line numbers in $WORK_DIR/hitlines for header redaction.
+# Scan a file; print "SECRET? <label>:<line+base> <name>" per non-allowlisted,
+# not-yet-seen hit. Records hit line numbers in $WORK_DIR/hitlines for header
+# redaction and dedups on hash(pattern + line text) via the S_SEEN_SEC set, so a
+# truncated/rewritten log never re-alerts on a secret already reported. Only the
+# hash is remembered — never the matched line or secret text.
 scan_secrets() { # $1=file $2=label $3=line-number base
-  local file="$1" label="$2" base="$3" entry name flags re gflags hits l lnum match value
+  local file="$1" label="$2" base="$3" entry name flags re gflags hits l lnum match value sh
   for entry in "${SECRET_PATTERNS[@]}"; do
     name="${entry%%|*}"; entry="${entry#*|}"
     flags="${entry%%|*}"; re="${entry#*|}"
@@ -152,6 +195,13 @@ scan_secrets() { # $1=file $2=label $3=line-number base
         if allowlisted "$value"; then continue; fi
       fi
       if allowlisted "$match"; then continue; fi
+      sh="$(printf '%s\n%s' "$name" "$match" | content_hash)"
+      if seen_has "$S_SEEN_SEC" "$sh"; then
+        # Already reported; still record the line for header redaction.
+        echo "$lnum" >> "$WORK_DIR/hitlines"
+        continue
+      fi
+      seen_add S_SEEN_SEC "$sh"
       echo "SECRET? ${label}:$((lnum + base)) ${name}"
       echo "$lnum" >> "$WORK_DIR/hitlines"
     done <<< "$hits"
@@ -169,11 +219,19 @@ has_secret() {
   return 1
 }
 
+# content_hash: a short stable hash of its stdin (cksum is universal; its
+# "<crc> <bytes>" output distinguishes same-CRC/different-length inputs).
+content_hash() { cksum | tr -d ' '; }
+
 # ---------------------------- state (key=value) ------------------------------
 # Plain variables (no associative arrays) so this runs on bash 3.2 as well.
+# Seen-hash sets are stored as a single space-separated token list per key; only
+# hashes/counters live in the state file — never raw log lines or secret text.
 S_OFFSET=""; S_OFFSET_HASH=""; S_LEASE_ID=""; S_LEASE_WARNED=""
+S_SEEN_BUS=""; S_SEEN_SEC=""; S_SEEN_PEER=""; S_STREAKS=""; S_PEER_OFFSET=""; S_PEER_OFFSET_HASH=""
 read_state() {
   S_OFFSET=""; S_OFFSET_HASH=""; S_LEASE_ID=""; S_LEASE_WARNED=""
+  S_SEEN_BUS=""; S_SEEN_SEC=""; S_SEEN_PEER=""; S_STREAKS=""; S_PEER_OFFSET=""; S_PEER_OFFSET_HASH=""
   [[ -f "$STATE" ]] || return 0
   local k v
   while IFS='=' read -r k v; do
@@ -183,6 +241,12 @@ read_state() {
       offset_hash) S_OFFSET_HASH="$v" ;;
       lease_id) S_LEASE_ID="$v" ;;
       lease_warned) S_LEASE_WARNED="$v" ;;
+      seen_bus) S_SEEN_BUS="$v" ;;
+      seen_sec) S_SEEN_SEC="$v" ;;
+      seen_peer) S_SEEN_PEER="$v" ;;
+      streaks) S_STREAKS="$v" ;;
+      peer_offset) S_PEER_OFFSET="$v" ;;
+      peer_offset_hash) S_PEER_OFFSET_HASH="$v" ;;
     esac
   done < "$STATE"
 }
@@ -191,13 +255,34 @@ write_state() {
   dir="$(dirname "$STATE")"
   mkdir -p "$dir" 2>/dev/null || { echo "[WARN] cannot create $dir" >&2; return 0; }
   tmp="$(mktemp "$dir/.watch.state.XXXXXX")" || return 0
-  printf 'offset=%s\noffset_hash=%s\nlease_id=%s\nlease_warned=%s\n' \
-    "$S_OFFSET" "$S_OFFSET_HASH" "$S_LEASE_ID" "$S_LEASE_WARNED" > "$tmp"
+  {
+    printf 'offset=%s\noffset_hash=%s\nlease_id=%s\nlease_warned=%s\n' \
+      "$S_OFFSET" "$S_OFFSET_HASH" "$S_LEASE_ID" "$S_LEASE_WARNED"
+    printf 'seen_bus=%s\nseen_sec=%s\nseen_peer=%s\nstreaks=%s\n' \
+      "$S_SEEN_BUS" "$S_SEEN_SEC" "$S_SEEN_PEER" "$S_STREAKS"
+    printf 'peer_offset=%s\npeer_offset_hash=%s\n' \
+      "$S_PEER_OFFSET" "$S_PEER_OFFSET_HASH"
+  } > "$tmp"
   mv -f "$tmp" "$STATE"
 }
 
 prefix_hash() { # $1=file $2=line count -> hash of the first N lines
   head -n "$2" "$1" | cksum | cut -d' ' -f1
+}
+
+# seen_has SET HASH -> 0 if HASH is already in the space-separated SET
+seen_has() { case " $1 " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
+# seen_add VARNAME HASH -> append HASH to the named set, trimming to SEEN_CAP.
+seen_add() { # $1 = state var name, $2 = hash
+  local cur="${!1}"
+  cur="${cur} $2"
+  # Trim oldest tokens if over the cap (keep the last SEEN_CAP).
+  local n
+  n="$(printf '%s' "$cur" | wc -w | tr -d ' ')"
+  if [[ "$n" =~ ^[0-9]+$ ]] && (( n > SEEN_CAP )); then
+    cur="$(printf '%s' "$cur" | tr ' ' '\n' | tail -n "$SEEN_CAP" | tr '\n' ' ')"
+  fi
+  printf -v "$1" '%s' "${cur# }"
 }
 
 # ------------------------------- bus pass ------------------------------------
@@ -237,8 +322,16 @@ check_bus() {
     scan_secrets "$new" "$BUS" "$offset"
     hdr="$(grep -nE '^### \[[0-9]{4}-' "$new" || true)"
     if [[ -n "$hdr" ]]; then
+      local hh
       while IFS= read -r l; do
         lnum="${l%%:*}"; text="${l#*:}"; text="${text#\#\#\# }"
+        # Dedup on the raw header text so a rewrite/truncation that forces a
+        # rescan never re-emits a header already reported. Only the hash is kept.
+        hh="$(printf '%s' "$text" | content_hash)"
+        if seen_has "$S_SEEN_BUS" "$hh"; then
+          continue
+        fi
+        seen_add S_SEEN_BUS "$hh"
         if grep -qx "$lnum" "$WORK_DIR/hitlines"; then
           echo "BUS: <header at line $((lnum + offset)) redacted: possible secret>"
         else
@@ -251,22 +344,105 @@ check_bus() {
   S_OFFSET_HASH="$( (( total > 0 )) && prefix_hash "$BUS" "$total" )"
 }
 
+# streak_get IDX -> current failure streak count for check IDX (0 if none)
+streak_get() { # $1 = index
+  local tok
+  for tok in $S_STREAKS; do
+    case "$tok" in "$1":*) printf '%s' "${tok#*:}"; return 0 ;; esac
+  done
+  printf '0'
+}
+# streak_set IDX COUNT -> store the streak count for check IDX in S_STREAKS
+streak_set() { # $1 = index, $2 = count
+  local out="" tok found=false
+  for tok in $S_STREAKS; do
+    case "$tok" in
+      "$1":*) out="${out} $1:$2"; found=true ;;
+      *) out="${out} ${tok}" ;;
+    esac
+  done
+  [[ "$found" == true ]] || out="${out} $1:$2"
+  S_STREAKS="${out# }"
+}
+
+# Run a check command with a process-tree timeout. The command is launched under
+# bash monitor mode (set -m) so the backgrounded job becomes its own process
+# group leader (PGID == PID); on timeout the WHOLE group is signalled (SIGTERM,
+# then SIGKILL after a short grace) so an orphaned child `sleep` cannot linger.
+# Prints the combined output to stdout and the exit status (124 = timed out) to
+# the file $WORK_DIR/check.rc, so callers can read the status after a command
+# substitution (which runs in a subshell and cannot export a variable back).
+# kill_tree PID PGID: terminate the check and its descendants. A whole-group
+# kill (kill -<pgid>) only happens when the job is a genuine group LEADER whose
+# group differs from ours — so we can never signal the watcher's own group. If
+# that guard fails, fall back to killing the pid plus its direct children.
+kill_tree() { # $1 = pid, $2 = pgid, $3 = signal
+  local pid="$1" pgid="$2" sig="$3" own
+  own="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')"
+  if [[ "$pgid" =~ ^[0-9]+$ && "$pgid" == "$pid" && "$pgid" != "$own" ]]; then
+    kill "-${sig}" "-${pgid}" 2>/dev/null && return 0
+  fi
+  if command -v pkill >/dev/null 2>&1; then pkill "-${sig}" -P "$pid" 2>/dev/null || true; fi
+  kill "-${sig}" "$pid" 2>/dev/null || true
+}
+
+run_one_check() { # $1 = command
+  local cmd="$1" tmpf rcf pid pgid waited=0 rc
+  tmpf="$WORK_DIR/check.out"
+  rcf="$WORK_DIR/check.rc"
+  : > "$tmpf"
+  # Monitor mode only around the launch so the job becomes its own group leader.
+  set -m 2>/dev/null
+  bash -c "$cmd" >"$tmpf" 2>&1 </dev/null &
+  pid=$!
+  set +m 2>/dev/null
+  pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')"
+  [[ "$pgid" =~ ^[0-9]+$ ]] || pgid="$pid"
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( waited >= CHECK_TIMEOUT * 10 )); then
+      kill_tree "$pid" "$pgid" TERM
+      sleep 0.5
+      kill_tree "$pid" "$pgid" KILL
+      wait "$pid" 2>/dev/null
+      printf '124' > "$rcf"
+      cat "$tmpf"
+      return 0
+    fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  wait "$pid"; rc=$?
+  printf '%s' "$rc" > "$rcf"
+  cat "$tmpf"
+  return 0
+}
+
 # ------------------------------ checks ---------------------------------------
 run_checks() {
-  local i=0 cmd out rc last
+  local i=0 cmd out rc last streak
   for cmd in ${CHECKS[@]+"${CHECKS[@]}"}; do
     i=$((i + 1))
-    if command -v timeout >/dev/null 2>&1; then
-      out="$(timeout "$CHECK_TIMEOUT" bash -c "$cmd" 2>&1 < /dev/null)"; rc=$?
-    else
-      out="$(bash -c "$cmd" 2>&1 < /dev/null)"; rc=$?
-    fi
+    out="$(run_one_check "$cmd")"
+    rc="$(cat "$WORK_DIR/check.rc" 2>/dev/null || echo 0)"
+    [[ "$rc" =~ ^[0-9]+$ ]] || rc=0
     if (( rc != 0 )); then
+      streak="$(streak_get "$i")"
+      [[ "$streak" =~ ^[0-9]+$ ]] || streak=0
+      streak=$((streak + 1))
+      streak_set "$i" "$streak"
       last="$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 1 | tr -d '\r')"
       [[ -n "$last" ]] || last="(exit $rc, no output)"
       (( rc == 124 )) && last="(timed out after ${CHECK_TIMEOUT}s) $last"
       if has_secret "$last"; then last="(exit $rc; output redacted: possible secret)"; fi
-      echo "CHECK-FAIL ${i}: ${last:0:160}"
+      # Keep the "CHECK-FAIL <n>: " prefix byte-for-byte (existing parsers rely
+      # on it). The streak marker is added only once a streak exceeds 1.
+      if (( streak > 1 )); then
+        echo "CHECK-FAIL ${i}: [streak=${streak}] ${last:0:160}"
+      else
+        echo "CHECK-FAIL ${i}: ${last:0:160}"
+      fi
+    else
+      streak_set "$i" 0
     fi
   done
 }
@@ -313,10 +489,61 @@ check_lease() {
   fi
 }
 
+# ---------------------------- peer-comms pass --------------------------------
+# Extract a top-level JSON string value for KEY from a single compact line.
+peer_field() { # $1 = line, $2 = key
+  printf '%s' "$1" | sed -n "s/.*\"$2\":\"\\([^\"]*\\)\".*/\\1/p" | head -n1
+}
+
+check_peer_comms() {
+  [[ -n "$PEER_COMMS" ]] || return 0
+  [[ -f "$PEER_COMMS" ]] || return 0
+  local total offset start new line hh id from to type summary raw
+  total="$(wc -l < "$PEER_COMMS" | tr -d ' ')"
+  if [[ -s "$PEER_COMMS" && -n "$(tail -c 1 "$PEER_COMMS")" ]]; then total=$((total + 1)); fi
+
+  offset="$S_PEER_OFFSET"
+  [[ "$offset" =~ ^[0-9]+$ ]] || offset=0
+  if (( offset > total )); then
+    offset=0
+  elif (( offset > 0 )) && [[ "$(prefix_hash "$PEER_COMMS" "$offset")" != "$S_PEER_OFFSET_HASH" ]]; then
+    offset=0
+  fi
+
+  if (( total > offset )); then
+    start=$((offset + 1))
+    new="$WORK_DIR/peernew"
+    tail -n "+$start" "$PEER_COMMS" > "$new"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ -n "$line" ]] || continue
+      [[ "$line" == \{* ]] || continue
+      # Dedup on the full line hash across truncations/rewrites.
+      hh="$(printf '%s' "$line" | content_hash)"
+      if seen_has "$S_SEEN_PEER" "$hh"; then continue; fi
+      seen_add S_SEEN_PEER "$hh"
+      id="$(peer_field "$line" id)"
+      from="$(peer_field "$line" from)"
+      type="$(peer_field "$line" type)"
+      summary="$(peer_field "$line" summary)"
+      to="$(printf '%s' "$line" | sed -n 's/.*"to":\[\([^]]*\)\].*/\1/p' | tr -d '"')"
+      # Redact the whole line if any field looks like a secret (value never shown).
+      raw="${id} ${from} ${to} ${type} ${summary}"
+      if has_secret "$raw"; then
+        echo "PEER: ${id} <redacted: possible secret>"
+      else
+        echo "PEER: ${id} ${from} -> ${to} | ${type} ${summary}"
+      fi
+    done < "$new"
+  fi
+  S_PEER_OFFSET="$total"
+  S_PEER_OFFSET_HASH="$( (( total > 0 )) && prefix_hash "$PEER_COMMS" "$total" )"
+}
+
 run_pass() {
   read_state
   load_allowlist
   check_bus
+  check_peer_comms
   run_checks
   check_lease
   write_state

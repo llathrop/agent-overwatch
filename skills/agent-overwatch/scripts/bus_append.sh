@@ -14,6 +14,7 @@ SUBJECT=""
 REF=""
 BUS=""
 REPO_DIR="."
+MODEL="${AO_MODEL:-}"
 
 VALID_TYPES=("TAKEOVER" "BRIEF" "ACTION" "RESULT" "CONCERN" "QA APPROVE" "QA HOLD" "STATUS" "USAGE")
 
@@ -37,6 +38,9 @@ Options:
   --type TYPE       One of: TAKEOVER BRIEF ACTION RESULT CONCERN "QA APPROVE"
                     "QA HOLD" STATUS USAGE
   --subject TEXT    One-line subject
+  --model MODEL     Optional author model (or $AO_MODEL). When non-empty, adds
+                    "[model=MODEL]" after <from> in the header. Validated against
+                    ^[A-Za-z0-9._:/-]{1,64}$.
   --ref REF         "auto" = current branch@12-char HEAD sha of --repo, or an
                     explicit BRANCH@SHA (sha >= 7 hex chars). Required for QA
                     APPROVE / QA HOLD.
@@ -80,6 +84,7 @@ while [[ $# -gt 0 ]]; do
     --ref)     need_arg "$@"; REF="$2"; shift 2 ;;
     --bus)     need_arg "$@"; BUS="$2"; shift 2 ;;
     --repo)    need_arg "$@"; REPO_DIR="$2"; shift 2 ;;
+    --model)   need_arg "$@"; MODEL="$2"; shift 2 ;;
     *) die "Unknown argument: $1. Run '$0 --help' for usage." ;;
   esac
 done
@@ -96,6 +101,9 @@ for pair in "from:$FROM" "to:$TO" "type:$TYPE" "subject:$SUBJECT" "ref:$REF"; do
 done
 [[ "$FROM" != *"->"* && "$FROM" != *"|"* ]] || die "--from must not contain '->' or '|'"
 [[ "$TO" != *"|"* ]] || die "--to must not contain '|'"
+if [[ -n "$MODEL" ]]; then
+  [[ "$MODEL" =~ ^[A-Za-z0-9._:/-]{1,64}$ ]] || die "--model must match ^[A-Za-z0-9._:/-]{1,64}$"
+fi
 
 type_ok=false
 for t in "${VALID_TYPES[@]}"; do
@@ -196,17 +204,22 @@ if [[ -n "$hits" ]]; then
 fi
 
 # -----------------------------------------------------------------------------
-# Header-injection refusal: a body line that looks like a Markdown heading
-# (^#{1,6} + space, or anything starting "###") could be parsed as a bus entry
-# header, e.g. a STATUS that pastes a forged "| QA APPROVE <branch>@<sha>" line.
+# Header-injection refusal: a body line that could be parsed as a new bus entry
+# header or a section break and so forge an entry (e.g. a STATUS pasting a
+# "| QA APPROVE <branch>@<sha>" line). Refused shapes at column 0:
+#   - Markdown heading markers: ^#{1,6} + space, or anything starting "###"
+#   - a "[ROLE-ID]" prefix matching the post-"### [ts]" header shape
+#   - a lone Markdown separator line: --- / *** / === (3+)
 # -----------------------------------------------------------------------------
 if [[ -n "$BODY" ]]; then
-  hdr_hits="$(printf '%s\n' "$BODY" | grep -n -E -e '^(#{1,6}([[:space:]]|$)|###)' | cut -d: -f1 || true)"
+  hdr_hits="$(printf '%s\n' "$BODY" \
+    | grep -n -E -e '^(#{1,6}([[:space:]]|$)|###|\[[A-Za-z0-9._-]+\]|(---+|\*\*\*+|===+)[[:space:]]*$)' \
+    | cut -d: -f1 || true)"
   if [[ -n "$hdr_hits" ]]; then
     while IFS= read -r n; do
-      [[ -n "$n" ]] && echo "[REFUSED] Body line ${n} starts with a Markdown heading marker ('#'); it could forge a bus entry header." >&2
+      [[ -n "$n" ]] && echo "[REFUSED] Body line ${n} could forge a bus entry header or section break; refused." >&2
     done <<< "$hdr_hits"
-    echo "[REFUSED] Nothing was written to $BUS. Indent the line, quote it in backticks, or drop the leading '#'." >&2
+    echo "[REFUSED] Nothing was written to $BUS. Indent the line, quote it in backticks, or drop the leading marker." >&2
     exit 2
   fi
 fi
@@ -214,10 +227,28 @@ fi
 # -----------------------------------------------------------------------------
 # Atomic append (timestamp taken inside the lock so entries are ordered)
 # -----------------------------------------------------------------------------
+# Portable truncate of $BUS back to a byte size (rollback after a failed write).
+truncate_bus() { # $1 = prior byte size
+  local size="$1"
+  if command -v truncate >/dev/null 2>&1; then
+    truncate -s "$size" "$BUS" 2>/dev/null && return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os,sys; os.truncate(sys.argv[1], int(sys.argv[2]))' "$BUS" "$size" 2>/dev/null && return 0
+  fi
+  # Last resort: rewrite the first $size bytes.
+  dd if="$BUS" of="$BUS.rollback.$$" bs=1 count="$size" 2>/dev/null \
+    && mv -f "$BUS.rollback.$$" "$BUS" 2>/dev/null && return 0
+  rm -f "$BUS.rollback.$$" 2>/dev/null
+  return 1
+}
+
 write_entry() {
-  local ts header lead=""
+  local ts header lead="" prior_size
   ts="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-  header="### [${ts}] ${FROM} -> ${TO} | ${TYPE}"
+  header="### [${ts}] ${FROM}"
+  [[ -n "$MODEL" ]] && header+=" [model=${MODEL}]"
+  header+=" -> ${TO} | ${TYPE}"
   [[ -n "$REF" ]] && header+=" ${REF}"
   header+=" ${SUBJECT}"
   # Keep entries separated even if the file lacks a trailing newline
@@ -226,7 +257,16 @@ write_entry() {
   fi
   local entry="${lead}"$'\n'"${header}"$'\n'
   [[ -n "$BODY" ]] && entry+="${BODY}"$'\n'
-  printf '%s' "$entry" >&9
+  # Capture the current byte size inside the lock; on a failed append, roll the
+  # file back to exactly this size so a partial entry never lingers.
+  prior_size="$(wc -c < "$BUS" 2>/dev/null | tr -d ' ')"
+  [[ "$prior_size" =~ ^[0-9]+$ ]] || prior_size=""
+  if ! printf '%s' "$entry" >&9; then
+    if [[ -n "$prior_size" ]]; then
+      truncate_bus "$prior_size" || echo "[ERROR] append failed and rollback to ${prior_size} bytes failed for $BUS" >&2
+    fi
+    die "failed to append entry to $BUS"
+  fi
   HEADER_WRITTEN="$header"
 }
 

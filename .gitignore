@@ -38,6 +38,9 @@ status/*.tmp
 status/*.lock
 status/coordinator.lease
 status/.coordinator.lease.*
+status/peer_comms.jsonl
+status/.peer_comms.jsonl.*
+status/evidence/
 
 # Language / Tooling Caches
 __pycache__/

@@ -22,6 +22,8 @@ TTL=30
 FILE="status/coordinator.lease"
 BUS="./AGENT_BUS.md"
 TAKEOVER=false
+MODEL="${AO_MODEL:-}"
+RUNTIME="${AO_RUNTIME:-}"
 
 show_help() {
   cat <<'EOF'
@@ -49,9 +51,12 @@ Options:
   --file PATH  Lease file (default: status/coordinator.lease).
   --takeover   With claim: take over a lease held by another id.
   --bus PATH   Bus for the TAKEOVER entry (default: ./AGENT_BUS.md).
+  --model M    Optional holder model (or $AO_MODEL); stored as model= when set.
+  --runtime R  Optional holder runtime (or $AO_RUNTIME); stored as runtime= when set.
   -h, --help   Show this help.
 
-Lease file keys: id, since, last_seen (UTC), ttl_min, last_seen_epoch.
+Lease file keys: id, since, last_seen (UTC), ttl_min, last_seen_epoch, and
+(when set) model, runtime.
 Environment: AO_LEASE_LOCK_WAIT seconds to wait for the lease lock (default 10,
              max 3600; applies to flock and the no-flock fallback).
              On timeout: exit 1.
@@ -67,10 +72,11 @@ while [[ $# -gt 0 ]]; do
       [[ -z "$ACTION" ]] || die_usage "Only one action allowed"
       ACTION="$1"; shift ;;
     --takeover) TAKEOVER=true; shift ;;
-    --id|--ttl|--file|--bus)
+    --id|--ttl|--file|--bus|--model|--runtime)
       [[ $# -ge 2 ]] || die_usage "$1 requires a value"
       case "$1" in
         --id) ID="$2" ;; --ttl) TTL="$2" ;; --file) FILE="$2" ;; --bus) BUS="$2" ;;
+        --model) MODEL="$2" ;; --runtime) RUNTIME="$2" ;;
       esac
       shift 2 ;;
     *) die_usage "Unknown argument: $1" ;;
@@ -100,12 +106,23 @@ looks_like_secret() {
 }
 if looks_like_secret "$ID"; then die_usage "--id matches a secret pattern; refusing (value not shown)"; fi
 
+# model / runtime land in key=value lines: keep them to one safe line each.
+MR_RE='^[A-Za-z0-9._:/+() -]{1,64}$'
+if [[ -n "$MODEL" ]]; then
+  [[ "$MODEL" =~ $MR_RE ]] || die_usage "--model may only contain letters, digits and ._:/+()- (max 64)"
+  if looks_like_secret "$MODEL"; then die_usage "--model matches a secret pattern; refusing (value not shown)"; fi
+fi
+if [[ -n "$RUNTIME" ]]; then
+  [[ "$RUNTIME" =~ $MR_RE ]] || die_usage "--runtime may only contain letters, digits and ._:/+()- (max 64)"
+  if looks_like_secret "$RUNTIME"; then die_usage "--runtime matches a secret pattern; refusing (value not shown)"; fi
+fi
+
 now_epoch() { date -u +%s; }
 now_ts() { date -u '+%Y-%m-%d %H:%M:%S UTC'; }
 
-L_ID=""; L_SINCE=""; L_LAST=""; L_TTL=""; L_EPOCH=""
+L_ID=""; L_SINCE=""; L_LAST=""; L_TTL=""; L_EPOCH=""; L_MODEL=""; L_RUNTIME=""
 read_lease() {
-  L_ID=""; L_SINCE=""; L_LAST=""; L_TTL=""; L_EPOCH=""
+  L_ID=""; L_SINCE=""; L_LAST=""; L_TTL=""; L_EPOCH=""; L_MODEL=""; L_RUNTIME=""
   [[ -f "$FILE" ]] || return 1
   local k v
   while IFS='=' read -r k v; do
@@ -113,6 +130,7 @@ read_lease() {
     case "$k" in
       id) L_ID="$v" ;; since) L_SINCE="$v" ;; last_seen) L_LAST="$v" ;;
       ttl_min) L_TTL="$v" ;; last_seen_epoch) L_EPOCH="$v" ;;
+      model) L_MODEL="$v" ;; runtime) L_RUNTIME="$v" ;;
     esac
   done < "$FILE"
   [[ -n "$L_ID" ]]
@@ -138,18 +156,28 @@ lease_live() {
 }
 
 write_lease() { # $1 = since
-  local dir tmp
+  local dir tmp mdl rtm
   dir="$(dirname "$FILE")"
   mkdir -p "$dir" || { echo "[ERROR] cannot create $dir" >&2; exit 1; }
   tmp="$(mktemp "$dir/.coordinator.lease.XXXXXX")" || { echo "[ERROR] mktemp failed in $dir" >&2; exit 1; }
-  if ! printf 'id=%s\nsince=%s\nlast_seen=%s\nttl_min=%s\nlast_seen_epoch=%s\n' \
-      "$ID" "$1" "$(now_ts)" "$TTL" "$(now_epoch)" > "$tmp" || ! mv -f "$tmp" "$FILE"; then
+  # Given --model/--runtime (or env) win; otherwise preserve any value already
+  # on the lease so a plain renew does not drop them.
+  mdl="${MODEL:-$L_MODEL}"; rtm="${RUNTIME:-$L_RUNTIME}"
+  local body
+  body="$(printf 'id=%s\nsince=%s\nlast_seen=%s\nttl_min=%s\nlast_seen_epoch=%s\n' \
+    "$ID" "$1" "$(now_ts)" "$TTL" "$(now_epoch)")"
+  [[ -n "$mdl" ]] && body="${body}"$'\n'"model=${mdl}"
+  [[ -n "$rtm" ]] && body="${body}"$'\n'"runtime=${rtm}"
+  if ! printf '%s\n' "$body" > "$tmp" || ! mv -f "$tmp" "$FILE"; then
     rm -f "$tmp"; echo "[ERROR] failed to write $FILE" >&2; exit 1
   fi
 }
 
 print_lease() {
   printf 'id=%s\nsince=%s\nlast_seen=%s\nttl_min=%s\n' "$L_ID" "$L_SINCE" "$L_LAST" "$L_TTL"
+  [[ -n "$L_MODEL" ]] && printf 'model=%s\n' "$L_MODEL"
+  [[ -n "$L_RUNTIME" ]] && printf 'runtime=%s\n' "$L_RUNTIME"
+  return 0
 }
 
 append_takeover() { # $1 previous id, $2 previous last_seen, $3 live|expired
