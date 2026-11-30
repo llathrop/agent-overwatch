@@ -37,11 +37,12 @@ A multi-agent operating model pairing **parallel collision-free execution** with
 
 `MANDATORY: before spawning or acting in any role, read references/agent-roles.md in full.`
 
-- **Primary Coordinator vs. Peer Model Cluster:** Primary holds `status/coordinator.lease` (`--model`, `--runtime`); never `--takeover` a live healthy Primary. A Peer Model Cluster may manage internal subagents inside its strictly partitioned branch/file scope and hand back concise `branch@SHA` `RESULT`s.
-- **Research (`research-agent`):** Read-only exploration, verified paths/lines/outputs, failure modes, and rollback plans.
-- **Development (`dev-agent`):** Isolated branch/worktree edits, post-edit test/lint runs, zero committed secrets, `HANDOFF.md` updates.
-- **Deployment (`deploy-agent`):** Pre-approved plans, verified `0600`/`0700` backups, dry-runs, atomic apply, `verify()` probes, armed rollback.
-- **Mandatory QA (`qa-agent`):** Strictly read-only logic/architecture/evidence audit; never edits code or runs tests/probes itself. Issues `QA APPROVE` (citing observed evidence) or `QA HOLD` (numbered `B1..Bn` with `file:line` + fix criterion), bound to `<branch>@<sha12>` or `plan:<file>@<sha256-12>`.
+- **Primary Coordinator vs. Peer Model Cluster:** Primary checks `coordinator_lease.sh status`, holds `status/coordinator.lease` (`--model`, `--runtime`), issues self-contained briefs, and never `--takeover` a live healthy Primary. A Peer Model Cluster may manage internal subagents inside its strictly partitioned branch/file scope and hand back concise `branch@SHA` `RESULT`s.
+- **Coordinator Strict Boundaries:** Never override/bypass a `QA HOLD`, **never write, paraphrase, or relay a QA verdict** (QA posts its own), and **never run commands QA was denied on QA's behalf**.
+- **Research (`research-agent`):** Read-only exploration; never edits files, mutates state, or presents inferred behavior as verified fact; plans require failure modes, validation gates, and rollback.
+- **Development (`dev-agent`):** Isolated branch/worktree edits, post-edit test/lint runs, zero committed secrets, never pushes/merges unreviewed work.
+- **Deployment (`deploy-agent`):** Never deploys unapproved plans or skips verified `0600`/`0700` backups; runs dry-runs, atomic apply, `verify()` probes, and armed rollback.
+- **Mandatory QA (`qa-agent`):** Strictly read-only logic/architecture/evidence audit; never edits code or runs tests/probes itself. Issues `QA APPROVE` (citing observed evidence) or `QA HOLD` (numbered `B1..Bn` with `file:line` + fix criterion), bound to `<branch>@<sha12>` or `plan:<file>@<sha256-12>` (any later commit invalidates approval). **QA permission denials are final:** report the denial and verify from posted evidence without working around it.
 - **Single Cross-Model QA:** When >= 2 models exist, Model A authors/deploys and Model B runs **one** read-only QA audit (dual-model QA only for high-blast-radius irreversible cutovers); fall back to single-model independent QA when constrained.
 - **Optional Docs Role (`docs-agent`):** Folds `docs_delta` from Facts Fences into `HANDOFF.md` / runbooks during multi-phase ops.
 - **Escalation Ladder:** `HOLD` (QA: finish current atomic step, start nothing new) -> `VETO` (QA: stop now, leave armed rollback in place, emit Facts Fence) -> `REDIRECT` (Coordinator: superseding brief).
@@ -55,7 +56,7 @@ A multi-agent operating model pairing **parallel collision-free execution** with
 - **Capability Tiers & Fallback:** Route mechanical work to **Economy**, routine authoring/ops to **Standard**, and **QA / subtle architecture** to **Frontier** (`invoke_subagent` `Model="flash_lite"|"flash"|"pro"`). If restricted or quota-blocked, fall back to `inherit` / default model across all roles.
 - **Token Efficiency:** Lazy-load `references/` via `MANDATORY:` pointers; run deterministic local gates before QA; on `QA HOLD`, QA re-audits `old_sha..new_sha` diff + `B1..Bn` fixes only; use compact `peer_msg.sh` wakes instead of full-bus scans.
 - **Non-Dependent Work & Live Watcher:** Launch unblocked required slices in parallel; drive live deploy QA via `scripts/overwatch_watch.sh --once` events (`BUS:`, `SECRET?`, `CHECK-FAIL`).
-- **Usage & Rate Limits:** Warn near ~75% / ~90% only when the runtime reports real spend; on HTTP 429, pause safely and record state in `HANDOFF.md` (plus optional `USAGE` bus entry).
+- **Usage & Rate Limits:** Warn near ~75% / ~90% only when the runtime exposes real spend (optional `USAGE` bus entry); **if no usage numbers exist, don't guess and don't throttle** on a hunch. On HTTP 429, pause safely and record running lanes, branches, and pending verdicts in `HANDOFF.md`.
 
 ---
 
@@ -67,13 +68,15 @@ A multi-agent operating model pairing **parallel collision-free execution** with
 | --- | --- | --- |
 | `status/peer_comms.jsonl` *(or `--tmp`)* | **Control Plane** | Compact 1-line JSONL wakes/acks/escalations via `scripts/peer_msg.sh` |
 | Native board / `send_message` | **Control Plane** | Supersedes file polling within the same runtime (`peer_msg.sh` bridges runtimes) |
-| `AGENT_BUS.md` / `QA_BUS.md` | **Audit Plane** | Local git-ignored ledger; append via `scripts/bus_append.sh --model` (never hand-edit) |
+| `AGENT_BUS.md` / `QA_BUS.md` | **Audit Plane** | Local git-ignored ledger (never committed/pushed; use `--bus <path>` across worktrees); append via `scripts/bus_append.sh --model` |
 | `status/evidence/<id>.log` | **Audit Plane** | Raw test/deploy logs linked by path (`--evidence`), read only on demand |
-| `HANDOFF.md` | **Tracked State** | Rides inside work branch before QA (<=200 chars/item, ~150 lines; optional `skills_used`) |
+| `HANDOFF.md` | **Tracked State** | Living summary (<=200 chars/item, ~150 lines; optional `skills_used`); cross-machine state goes here |
 | `status/coordinator.lease` | **Lock** | `scripts/coordinator_lease.sh claim\|renew\|release\|status --model --runtime` |
 
+- **Coordinator Lease & Takeover:** Always check `coordinator_lease.sh status` before acting; `claim --takeover` (stale/dead leases only) posts `TAKEOVER`, and a returning session that finds itself replaced stands down or coordinates on the bus without resuming.
+- **No Circular `HANDOFF.md` Branches:** `HANDOFF.md` updates ride inside the work branch before QA; **never cut a separate post-merge handoff branch**, omit future `main` SHAs (`git log -1` provides `HEAD`), and keep minor post-merge bookkeeping tweaks uncommitted until the next real branch.
+- **Monorepo Scoping & Thin Root `HANDOFF.md`:** Keep **root `HANDOFF.md` thin**, linking child `<subdir>/HANDOFF.md` files rather than duplicating per-service state; child lanes update `<subdir>/HANDOFF.md` and `<subdir>/AGENT_BUS.md` (optional `requires.txt` / `status/handoff_registry.md`).
 - **Secret Hygiene:** Never log credentials or `.env` values; list false positives in `.overwatch/secret-allowlist` and cite `file:line` + pattern name only.
-- **Monorepo Scoping & Conventions:** Independent subprojects keep their own `<subdir>/HANDOFF.md` and `AGENT_BUS.md`; optional `requires.txt` and `status/handoff_registry.md` may declare skill deps and stream pointers.
 
 ---
 
