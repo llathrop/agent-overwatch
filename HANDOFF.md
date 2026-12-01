@@ -13,25 +13,24 @@ Cross-platform multi-agent workflow skill: parallel lanes, mandatory independent
 - **Scripts (7):** `bus_append`, `check_skill_refs`, `coordinator_lease`, `init_workspace`, `overwatch_watch`, `peer_msg`, `verify_atomic_branch`.
 - **Local coordination (git-ignored):** `AGENT_BUS.md`, `status/peer_comms.jsonl`, `status/evidence/`, `status/coordinator.lease`, `.overwatch/watch.state`.
 
-## 2. Current State (as of 2026-12-01 01:00 UTC)
+## 2. Current State (as of 2026-12-01 01:52 UTC)
 
 - **Remote:** `https://github.com/llathrop/agent-overwatch` (`main`; see `git log -1` for current HEAD).
-- **Active branch:** `feat/agents-installer-sync` (Lane C for `#22`/`#23` — awaiting QA audit and merge).
+- **Release state:** `#22` and `#23` Lanes A–C integrated via atomic PRs (`#27`, `#28`, and `feat/agents-installer-sync`).
 - **Static & build checks:** `./install.sh --check-build` OK; `check_skill_refs.sh` PASS (5/5); `bash -n` & `shellcheck` PASS on `install.sh`, `scripts/*.sh`, `tests/*.sh`.
-- **Test suites:** `test_verify_and_bus.sh` 77/0; `test_peer_comms.sh` 115/0; `test_install.sh` 155/0.
-- **Known test gap:** `test_watch_and_lease.sh` 164/1 (line 498 checks legacy `HANDOFF.template.md` size-cap wording).
+- **Test suites (512/0 total):** `test_verify_and_bus.sh` 77/0; `test_watch_and_lease.sh` 165/0; `test_peer_comms.sh` 115/0; `test_install.sh` 155/0.
 
 ## 3. Recently Completed (`#22` & `#23` + Prior Batches)
 
 | Batch / PR | Branch / Commit | Delivered |
 |---|---|---|
-| `#3`–`#20` | `main` history | Atomic gate (`verify_atomic_branch.sh`), `bus_append.sh`, `coordinator_lease.sh`, `overwatch_watch.sh`, `--link`/`--build`, Antigravity `tools:` |
-| `#16`–`#20` | `main` history | QA logic/direction-only boundary, per-subagent model tiering authorization, no circular `HANDOFF.md` merge branches |
-| `#22`/`#23` Lane A | `240b226` (`feat/peer-comms-and-hardening`) | Two-Plane `peer_msg.sh` (`status/peer_comms.jsonl` & `--tmp` 0700/0600, awk fallback), `bus_append.sh --model` & rollback |
-| `#22`/`#23` Lane A | `240b226` (`feat/peer-comms-and-hardening`) | `coordinator_lease.sh --model`/`--runtime`; `overwatch_watch.sh --peer-comms`, streak, redaction; `--require-cross-model-qa` & `--check-handoff` |
-| `#22`/`#23` Lane B | `2ce41a4` (`feat/phase-discipline-cross-model-efficiency`) | `deployment-discipline.md` (9-phase pipeline, 4-part contract, target locks, Facts Fences, silent-death recovery), `PHASE_PROGRESS.template.md` |
-| `#22`/`#23` Lane B | `2ce41a4` (`feat/phase-discipline-cross-model-efficiency`) | `check_skill_refs.sh`, cross-model QA, Graceful Fallback, zero-token gates, diff-only Re-QA, optional `requires.txt` / `skills_used` |
-| `#22`/`#23` Lane C | `feat/agents-installer-sync` (merge pending) | Updated `agents/{qa,dev,deploy,research}-agent.md` + rebuilt `dist/`; `install.sh` `requires.txt` check; `tests/test_install.sh`; `HANDOFF.md` sync |
+| `#3`–`#21` | `main` history | Atomic gate (`verify_atomic_branch.sh`), `bus_append.sh`, `coordinator_lease.sh`, `overwatch_watch.sh`, `--link`/`--build`, Antigravity `tools:` |
+| `#16`–`#21` | `main` history | QA logic/direction-only boundary, per-subagent model tiering authorization, no circular `HANDOFF.md` merge branches |
+| `#24` / PR `#27` | `7296e28` (`feat/peer-comms-and-hardening`) | Two-Plane `peer_msg.sh` (`status/peer_comms.jsonl` & `--tmp` 0700/0600, awk fallback), `bus_append.sh --model` & rollback |
+| `#24` / PR `#27` | `7296e28` (`feat/peer-comms-and-hardening`) | `coordinator_lease.sh --model`/`--runtime`; `overwatch_watch.sh --peer-comms`, streak, redaction; `--require-cross-model-qa` & `--check-handoff` |
+| `#25` / PR `#28` | `9c2ccb8` (`feat/phase-discipline-cross-model-efficiency`) | `deployment-discipline.md` (9-phase pipeline, 4-part contract, target locks, Facts Fences), `PHASE_PROGRESS.template.md` |
+| `#25` / PR `#28` | `9c2ccb8` (`feat/phase-discipline-cross-model-efficiency`) | `check_skill_refs.sh`, cross-model QA, Graceful Fallback, zero-token gates, diff-only Re-QA, `test_watch_and_lease.sh:498` |
+| `#26`, `#22`, `#23` | `feat/agents-installer-sync` | Updated `agents/{qa,dev,deploy,research}-agent.md` + rebuilt `dist/`; `install.sh` `requires.txt` check; `tests/test_install.sh`; `HANDOFF.md` sync |
 
 ## 4. Key Conventions & Portability Notes
 
@@ -45,6 +44,6 @@ Cross-platform multi-agent workflow skill: parallel lanes, mandatory independent
 
 ## 5. Ordered Next Steps
 
-1. Run QA audit on `feat/agents-installer-sync` (`--require-cross-model-qa`) and merge to `main`.
-2. Optional follow-up `fix/` branch: align `tests/test_watch_and_lease.sh:498` with the updated `HANDOFF.template.md` size-cap wording (`164/1` -> `165/0`).
-3. Optional: set release `version` in `.claude-plugin/plugin.json` when tagging.
+1. Optional: run `./install.sh --antigravity --claude --global --link --force` to refresh global agent prompt symlinks.
+2. Optional: set release `version` in `.claude-plugin/plugin.json` when tagging a release.
+3. No open `#22`/`#23` code tasks remain.
