@@ -38,6 +38,7 @@ A multi-agent operating model pairing **parallel collision-free execution** with
 `MANDATORY: before spawning or acting in any role, read references/agent-roles.md in full.`
 
 - **Primary Coordinator vs. Peer Model Cluster:** Primary checks `coordinator_lease.sh status`, holds `status/coordinator.lease` (`--model`, `--runtime`), issues self-contained briefs, and never `--takeover` a live healthy Primary. A Peer Model Cluster may manage internal subagents inside its strictly partitioned branch/file scope and hand back concise `branch@SHA` `RESULT`s.
+- **Peer-Bus vs. Spawned-CLI (`peer-bus` default; see [references/agent-roles.md](./references/agent-roles.md)):** Check `scripts/peer_msg.sh peers`, route cross-model work via `AGENT_BUS.md` + `peer_msg.sh` (with a `qa`-named `QA_REQ` recipient), and watch with `overwatch_watch.sh --qa-req-timeout`; **never silently spawn external CLIs** without explicit user opt-in (when authorized, label `mode=spawned-cli` — briefs/verdicts still route via `peer_msg.sh` + `AGENT_BUS.md`).
 - **Coordinator Strict Boundaries:** Never override/bypass a `QA HOLD`, **never write, paraphrase, or relay a QA verdict** (QA posts its own), and **never run commands QA was denied on QA's behalf**.
 - **Research (`research-agent`):** Read-only exploration; never edits files, mutates state, or presents inferred behavior as verified fact; plans require failure modes, validation gates, and rollback.
 - **Development (`dev-agent`):** Isolated branch/worktree edits, post-edit test/lint runs, zero committed secrets, never pushes/merges unreviewed work.
@@ -96,7 +97,7 @@ A multi-agent operating model pairing **parallel collision-free execution** with
 `MANDATORY: before creating branches, worktrees, PRs, or merging, read references/git-and-github-workflow.md in full.`
 
 1. **Atomic Branches & Worktrees:** One cohesive slice per branch (`feat|fix|docs|ops/<topic>`); parallel writers use isolated `git worktree` checkouts.
-2. **Verdict-Gated Merge:** Author tests -> `QA APPROVE <branch>@<sha12>` -> `scripts/verify_atomic_branch.sh` (supports `--require-cross-model-qa`, `--author-model`, `--check-handoff`, `--allow-external-qa`) -> merge to `main`.
+2. **Verdict-Gated Merge & `origin` vs. Local-Only Repos:** Author tests -> `QA APPROVE <branch>@<sha12>` -> `scripts/verify_atomic_branch.sh` (`--require-cross-model-qa`, `--author-model`, `--check-handoff`, `--allow-external-qa`). Default `origin`-backed repos to Issues + PRs (unless told to keep local) and local-only repos to `--no-ff` merges (see [references/git-and-github-workflow.md](./references/git-and-github-workflow.md) Section 3).
 3. **Auto-Merge & Secret Scrubbing:** Auto-merge applies only to explicit data-only allowlisted directories; leaked commit secrets require rotating the credential first, scrubbing with `git filter-repo`, and coordinating force-push.
 4. **Public / Upstream Guardrail:** Always read `CONTRIBUTING.md` / templates and **ask explicit user confirmation before any remote upstream action** (issue, push, or PR).
 
@@ -104,8 +105,8 @@ A multi-agent operating model pairing **parallel collision-free execution** with
 
 ## 7. Live User-Facing Progress Updates
 
-- **Report at every batch/gate boundary** in self-contained plain language (users do not read bus IDs or subagent logs).
-- Cover: (1) what changed and why/tradeoffs, (2) QA catches and fixes, (3) concise pass/fail evidence, (4) next lanes / decisions needed, plus zero secrets.
+- **Report at every batch/gate boundary** in plain-language, self-contained summaries with enough context so a reader who hasn't followed prior turns understands immediately. **Keep raw internal message IDs (`msg-...`), task IDs (`task-...`), and bus choreography out of routine user updates.**
+- Focus on: (1) work done and why choices/tradeoffs were made, (2) QA catches and fixes, (3) concise verified outcomes, (4) next steps / decisions needed, plus zero secrets.
 
 ---
 
@@ -116,8 +117,8 @@ A multi-agent operating model pairing **parallel collision-free execution** with
 - **Scripts:**
   - [scripts/init_workspace.sh](./scripts/init_workspace.sh): scaffolds root or `--subdir` workspaces (`--no-bus`, `--dry-run`, `--force`)
   - [scripts/verify_atomic_branch.sh](./scripts/verify_atomic_branch.sh): pre-merge gate (branch isolation, per-commit secret scan, SHA-bound QA verdict, `--require-cross-model-qa`, `--author-model`, `--check-handoff`, `--allow-external-qa`)
-  - [scripts/peer_msg.sh](./scripts/peer_msg.sh): two-plane JSONL control-plane messaging (`send|read|rotate`, `--file PATH | --tmp`, `--compact`, `--since`, `--tail`, `--to`, `--type`, `--evidence`)
+  - [scripts/peer_msg.sh](./scripts/peer_msg.sh): two-plane JSONL control-plane messaging (`send|read|rotate|peers`, `--file PATH | --tmp`, `PEER_MSG_TMP_ROOT`, `QA_REQ` qa-name check, `--compact`, `--since`, `--tail`, `--to`, `--type`, `--evidence`)
   - [scripts/check_skill_refs.sh](./scripts/check_skill_refs.sh): verifies `SKILL.md` Required References table, disk coverage, and `MANDATORY:` point-of-use pointers (`--skill-dir`)
   - [scripts/bus_append.sh](./scripts/bus_append.sh): atomic, timestamped, secret-checked bus append (`--from --to --type --subject [--model] [--ref auto]`)
-  - [scripts/overwatch_watch.sh](./scripts/overwatch_watch.sh): event watcher (`--once`, `--check 'CMD'`, `--allowlist`, `--peer-comms`, content-hash dedup, streak tracking, process-tree timeout)
+  - [scripts/overwatch_watch.sh](./scripts/overwatch_watch.sh): event watcher (`--once`, repeatable `--bus`/`--peer-comms`, `--qa-req-timeout`, `--check 'CMD'`, `--allowlist`, content-hash dedup, streak tracking, process-tree timeout)
   - [scripts/coordinator_lease.sh](./scripts/coordinator_lease.sh): coordinator lease (`claim|renew|release|status`, `--takeover`, `--ttl`, `--model`, `--runtime`)

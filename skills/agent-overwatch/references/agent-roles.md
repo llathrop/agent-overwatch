@@ -42,6 +42,15 @@ Next Handoff:
 - **Primary Coordinator vs. Peer Model Cluster:**
   - **Primary Coordinator:** Single session holding `status/coordinator.lease` (`--model` + `--runtime`), owning cross-lane prioritization, merges to `main`, and user updates.
   - **Peer Model Cluster:** An external model runtime delegated an isolated lane may spawn and manage its own internal subagents strictly inside its partitioned file/branch/worktree scope, then hand off concise `branch@SHA` `RESULT` entries + raw verification paths to the Primary Coordinator and QA. Peer clusters never merge to `main` or claim `--takeover` while Primary is live.
+- **Peer-Bus vs. Spawned-CLI Cross-Model Modes:**
+  - **`peer-bus` (default when live external peer sessions exist):** Check live availability with `scripts/peer_msg.sh peers` before routing cross-model work. Post briefs, results, and QA requests to `AGENT_BUS.md` + `scripts/peer_msg.sh`, watch with `scripts/overwatch_watch.sh --qa-req-timeout` and repeatable `--bus` / `--peer-comms`, and wait for the live peer. **Never silently spawn external CLIs** behind the user's back.
+  - **`spawned-cli` (explicit user opt-in only):** Spawn headless or sub-CLI workers/reviewers only when the user explicitly requests or authorizes it. Briefs and verdicts still route through `scripts/peer_msg.sh` + `AGENT_BUS.md`, and any spawned QA reviewer still posts its own `qa`-named verdict on the bus. Label all bus entries, briefs, and user updates explicitly as `mode=spawned-cli` — never conflate `spawned-cli` runs with `peer-bus` peers.
+- **Peer Availability & Cutout Recovery:**
+  - Monitor peer health via `scripts/peer_msg.sh peers` (`online`/`stale`/`offline`) and `scripts/overwatch_watch.sh --qa-req-timeout MIN` (`UNACKED:` + `LEASE stale:` alerts).
+  - If a live peer stalls or triggers `UNACKED:` / `stale`: send **at most one** bounded heartbeat ping (`STATUS` or `QA_REQ` follow-up). If the peer remains silent (`offline` or repeated timeout), cleanly reclaim the lane (record reclamation on the bus without discarding committed branch work) and **ask explicit user confirmation before switching modes** (e.g., `peer-bus` -> `spawned-cli` or single-model fallback).
+  - **Watchdog timer ordering:** Finish all bus and peer setup writes (`AGENT_BUS.md`, `peer_msg.sh`, `coordinator_lease.sh`) *before* arming any wakeup or watchdog timer, so post-setup writes cannot race with timer wakeups.
+- **Cross-Bus Peer Checks:** When coordinating across multiple repositories or sibling workspaces, check sibling `AGENT_BUS.md` / `peer_comms.jsonl` files (or watch them together via repeatable `--bus` and `--peer-comms`) so unanswered peer questions are caught and answered promptly.
+- **QA Recipient Identity Rule:** When sending `QA_REQ` via `scripts/peer_msg.sh`, address a `qa`-containing recipient ID (e.g., `claude-qa-peer`, `qa-1`). This aligns with `scripts/bus_append.sh:118`, which enforces `"qa"` in `--from` for `QA APPROVE` and `QA HOLD` verdicts, preventing identity mismatches when QA posts its verdict.
 - **Anti-Patterns:**
   - Two writers assigned to overlapping files or the same branch/worktree.
   - Implementing large patches inline while workers wait on you.
@@ -55,14 +64,15 @@ Next Handoff:
 
 The Coordinator bridges parallel agent execution and the human user. Never go silent through multiple phases or expect the user to read `AGENT_BUS.md`, swarm boards, or raw subagent replies.
 
-- **Report at every batch/gate boundary:** When a research plan clears QA, a feature branch merges, or a rollout completes, give the user a self-contained update right away alongside what parallel work is starting next.
-- **Always include:** (1) what was built/changed and why (plus key technical choices/tradeoffs), (2) anything `qa-agent` flagged (`QA HOLD` / hygiene catch) and how it was resolved, (3) verified test/check status, and (4) next active lanes or user confirmations required.
+- **Report at every batch/gate boundary** in self-contained plain language written with enough context so a reader who has not followed prior turns understands immediately.
+- **Focus on outcomes, not choreography:** Cover (1) work done and why choices/tradeoffs were made, (2) anything `qa-agent` flagged (`QA HOLD` / hygiene catch) and how it was fixed, (3) verified test/check status, and (4) next steps or user confirmations needed.
+- **Ban internal wire noise from user updates:** Never include raw internal message IDs (`msg-...`), task IDs (`task-...`), or internal wire labels (`QA_REQ`, `ACK`, `STATUS`) in routine user-facing updates.
 - **Keep it concise and secret-free:** Summarize outcomes without pasting raw terminal walls or credentials.
 
 | Quality | Example Progress Update | Why It Works / Fails |
 | --- | --- | --- |
-| **Good (Self-Contained)** | *"Merged `feat/rate-limiter` (`a1b2c3d`) into `main`. Added sliding-window throttling backed by Redis sorted sets instead of a fixed counter to avoid boundary bursts. During pre-merge QA, `qa-agent` flagged a missing `429 Retry-After` header and a test fixture using an unredacted token string; `dev-agent` added the header check and replaced the fixture (`pytest`: 18/18 passed). Next: `dev-2` is starting `feat/metrics-export` while `research-1` evaluates cache eviction."* | Self-contained, explains technical tradeoff, surfaces QA catches and exact fixes, reports verified tests, and previews parallel next work. |
-| **Bad (Opaque / Delayed)** | *"Updated #12 and #14 on the board; moving to step 3."* *(or saying nothing until 6 branches finish)* | Assumes user reads internal bus/board IDs, hides QA catches and tradeoffs, leaves user blind across slow phases. |
+| **Good (Self-Contained)** | *"Merged `feat/rate-limiter` (`a1b2c3d`) into `main`. Added sliding-window throttling backed by Redis sorted sets instead of a fixed counter to avoid boundary bursts on API login endpoints. During pre-merge QA, the reviewer flagged a missing `429 Retry-After` header and a test fixture using an unredacted token string; the author added the header check and replaced the fixture (`pytest`: 18/18 passed). Next: starting metrics export on a separate branch while evaluating cache eviction."* | Self-contained for any reader, explains context and tradeoff, surfaces QA catches and exact fixes, reports verified tests, and omits internal IDs/wire labels. |
+| **Bad (Opaque / Wire-Leaking)** | *"Sent `QA_REQ` `msg-1764552000-412` to `qa-1` (`task-9b2`), got `ACK`, updated #12/#14 on the board; moving to step 3."* *(or saying nothing until 6 branches finish)* | Leaks raw `msg-...`/task IDs and internal `QA_REQ`/`ACK` choreography, lacks plain-language context for newcomers, and hides what actually changed or passed. |
 
 ### 2.2 Research / Planner Agent (`research-agent`)
 

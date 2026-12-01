@@ -40,9 +40,16 @@ scripts/peer_msg.sh read [--file PATH | --tmp] [--repo DIR] [--since ID] [--tail
 
 # Rotate old entries while keeping the newest N lines (default: 200)
 scripts/peer_msg.sh rotate [--file PATH | --tmp] [--repo DIR] [--keep N]
+
+# Summarize each peer's latest activity and liveness state (no extra state file)
+scripts/peer_msg.sh peers [--file PATH | --tmp] [--repo DIR] [--stale MIN] [--offline MIN]
 ```
 
-Supported `--type` values: `BRIEF`, `CLAIM`, `STATUS`, `RESULT`, `QA_REQ`, `QA_VERDICT`, `ACK`, `HANDOFF`, `HOLD`, `VETO`, `REDIRECT`. Uses `python3` with a self-contained POSIX `awk` JSON parser fallback; `--tmp` enforces strict owner and `0700`/`0600` checks (refusing symlinks or group/world access); locking separates `${FILE}.flock` (never unlinked) from the `O_EXCL` fallback `${FILE}.excl.lock`.
+Supported `--type` values: `BRIEF`, `CLAIM`, `STATUS`, `RESULT`, `QA_REQ`, `QA_VERDICT`, `ACK`, `HANDOFF`, `HOLD`, `VETO`, `REDIRECT`. Uses `python3` with a self-contained POSIX `awk` JSON parser fallback; locking separates `${FILE}.flock` (never unlinked) from the `O_EXCL` fallback `${FILE}.excl.lock`.
+
+- **Peer liveness (`peers`):** Emits one line per sender sorted alphabetically (`peer=... model=... state=online|stale|offline age=<m>m last_type=... last_ts=...`), derived solely from existing JSONL entries (any peer message from that sender, such as a `STATUS` heartbeat or `ACK`, resets its age without creating a new state file). Defaults: `--stale 10` (min) and `--offline 30` (`3 * --stale` when `--offline` is omitted); `PEER_MSG_NOW_EPOCH` overrides current UTC epoch for deterministic testing.
+- **`QA_REQ` recipient check:** On `send --type QA_REQ`, if no `--to` recipient contains `qa`, `peer_msg.sh` prints a `[WARN]` to stderr advising a `qa`-named peer (e.g., `claude-qa-peer`) so `bus_append.sh` verdict validation aligns.
+- **`--tmp` & `PEER_MSG_TMP_ROOT` hardening:** `--tmp` writes under `$PEER_MSG_TMP_ROOT/<uid>-<hash>/peer_comms.jsonl` (default `/tmp/agent-overwatch`, `0700`/`0600`, refusing symlinks or group/world access). `PEER_MSG_TMP_ROOT` rejects relative paths, `.`/`..` segments, missing parents, symlinked ancestors, non-root/non-self parent ownership, and group/world-writable parents lacking the sticky bit (checked portably via `stat -f '%Mp%Lp'` + `[[ -k ]]` on macOS/BSD and `stat -c '%a'` on Linux).
 
 ---
 
@@ -139,7 +146,7 @@ Other flags: `--model MODEL` (or `AO_MODEL`), `--ref BRANCH@SHA` to name a ref e
 
 ### 3.4 The Bus Is Local, Not Committed
 
-`AGENT_BUS.md`, `status/peer_comms.jsonl`, `status/peer_comms.jsonl.*`, `status/.peer_comms.jsonl.*`, and `status/evidence/` are local agent coordination (`init_workspace.sh` adds them to `.gitignore`; the repo `.gitignore` also ignores `status/*.flock`, `status/*.lock`, `status/*.tmp`, `status/coordinator.lease`, `status/.coordinator.lease.*`, and `.overwatch/watch.state`). None of them are committed or pushed, so branches never conflict on them.
+`AGENT_BUS.md`, `status/peer_comms.jsonl`, `status/peer_comms.jsonl.*`, `status/.peer_comms.jsonl.*`, `status/evidence/`, and `.overwatch/*.state` are local agent coordination (`init_workspace.sh` adds all 6 patterns to `.gitignore`; the repo `.gitignore` also ignores `status/*.flock`, `status/*.lock`, `status/*.tmp`, `status/coordinator.lease`, and `status/.coordinator.lease.*`). None of them are committed or pushed, so branches never conflict on them.
 
 - With parallel worktrees, keep one bus in the primary checkout and pass `--bus <path>` to `bus_append.sh` from every lane.
 - `HANDOFF.md` is the tracked file. Anything another machine or a later session must know (state, decisions, next steps) goes there; cross-machine handoff goes through `HANDOFF.md`, never the bus.
@@ -160,7 +167,9 @@ scripts/coordinator_lease.sh release --id "$SESSION_ID"   # when handing off cle
 - **Every session checks `status` before acting** on the workspace (dispatching, merging, editing `HANDOFF.md`).
 - `claim` refuses while another id holds a non-expired lease. Never pass `--takeover` against a live, healthy Primary Coordinator; use `claim --takeover` only when the prior holder is stale or dead (this appends a `TAKEOVER` entry to the bus). When `--id` changes on takeover or expired-lease claim, stale `model`/`runtime` from the prior holder are cleared (preserved only when the same `--id` renews/re-claims).
 - **A returning session that sees itself replaced** (status exit 3) stands down, or posts on the bus and coordinates with the current holder. It does not resume merging or dispatching.
-- `scripts/overwatch_watch.sh` warns when the lease goes stale, refuses `--state` resolving to the same path as `--bus` or `--peer-comms`, deduplicates unchanged events via content hashing in `.overwatch/watch.state`, emits `CHECK-FAIL <n>: [streak=<k>]` (streak shown only when `streak > 1`), kills timed-out `--check` process trees (`--check-timeout`, default `60`s), redacts secret-matching `id`/fields in `LEASE` and `PEER:` lines, and supports optional `--peer-comms PATH` watching.
+- `scripts/overwatch_watch.sh` warns when the lease goes stale (`LEASE stale:`), deduplicates unchanged events via content hashing in `.overwatch/watch.state`, emits `CHECK-FAIL <n>: [streak=<k>]` (streak shown only when `streak > 1`), kills timed-out `--check` process trees (`--check-timeout`, default `60`s), and redacts secret-matching `id`/fields in `LEASE`, `PEER:`, and `UNACKED:` lines:
+  - **Repeatable `--bus` & `--peer-comms`:** Pass multiple `--bus PATH` or `--peer-comms PATH` flags to monitor across worktrees/repos; `[<path>] ` prefixes are added only when `> 1` file of that kind is watched. `--state` is refused if it resolves to the same path as any watched `--bus` or `--peer-comms`; `--since-now` seeds both `--bus` and `--peer-comms` offsets.
+  - **Cutout watchdog (`--qa-req-timeout MIN`):** Emits `UNACKED: <id> to=<to> age=<m>m (<type>)` once per unanswered `QA_REQ` or `BRIEF` at or past `MIN` minutes (`OVERWATCH_NOW_EPOCH` overrides epoch; parser failures warn on stderr). A request counts as answered on any later `ACK`, `STATUS`, `QA_VERDICT`, or `RESULT` from a listed recipient, citing `<id>` in `summary`, or (`QA_REQ` only) from a `qa`-containing sender with a non-empty matching `ref` — ignoring requester self-pings unless the requester is also in `to`.
 
 ---
 

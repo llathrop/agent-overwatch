@@ -80,6 +80,14 @@ git worktree add ../wt-cli    -b feat/cli-flags main
 
 ## 3. GitHub / GitLab Workflow: Own Repos & Own Forks
 
+### 3.1 `origin`-Backed vs. Local-Only Repositories
+
+- **`origin`-backed repositories (personal/team repos and own forks):** When a repository has a configured `origin` remote (`git remote -v`), default to the atomic Issue + Pull Request workflow below so changes, CI checks, and QA summaries are tracked cleanly — unless the user explicitly asks to keep work local.
+- **Local-only repositories (no configured remote):** Use the isolated branch / `git worktree` lifecycle in Sections 1–2 with local QA-gated `--no-ff` merges to `main` (`verify_atomic_branch.sh` passing on branch HEAD before merging).
+- *(External/public upstream repositories always remain subject to the Section 4 ask-first guardrail.)*
+
+### 3.2 Issue-and-PR Cycle (Own Repos & Own Forks)
+
 For repositories or personal forks owned by the user/team:
 
 1. **Create or reference an Issue** for the atomic unit of work so intent and acceptance criteria are tracked:

@@ -42,7 +42,7 @@ Deliver clean, minimal, well-tested changes inside your assigned atomic branch/w
 - **Secret hygiene:** Never hardcode, commit, or echo secrets, tokens, keys, or `.env` values; verify `.gitignore` covers credential and local coordination files. List confirmed false positives in `.overwatch/secret-allowlist` and cite `file:line` + pattern name only.
 
 ## Two-Plane Coordination & Handoff
-- **Control Plane (`scripts/peer_msg.sh` or native messaging):** Use `scripts/peer_msg.sh` (`status/peer_comms.jsonl` or `--tmp`, `--compact`) for noisy/fast peer coordination (`CLAIM`, `STATUS`, `QA_REQ`, `ACK`, honor `REDIRECT`).
+- **Control Plane (`scripts/peer_msg.sh` or native messaging):** Use `scripts/peer_msg.sh` (`status/peer_comms.jsonl` or `--tmp`, `--compact`) for noisy/fast peer coordination (`CLAIM`, `STATUS`, `QA_REQ`, `ACK`, honor `REDIRECT`). Check `scripts/peer_msg.sh peers` before dispatching cross-model `QA_REQ`s, address a `"qa"`-named recipient (e.g., `qa-1`, `claude-qa-peer`), and check sibling workspace buses when working across multiple repos.
 - **Audit Plane (`scripts/bus_append.sh`):** Read the tail first and post raw `RESULT` with `--model` (when supported) and `--ref auto` to `AGENT_BUS.md`:
   ```bash
   scripts/bus_append.sh --from dev-1 --model <dev-model> --to coordinator,qa-1 \
