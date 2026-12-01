@@ -416,7 +416,7 @@ write_file_safe "$TARGET_ABS/status/README.md" "$STATUS_README" "Status Director
 GITIGNORE_FILE="$TARGET_ABS/.gitignore"
 # Patterns managed here, in order. AGENT_BUS.md first keeps the appended block
 # readable; the peer-comms entries follow it.
-GITIGNORE_PATTERNS=("AGENT_BUS.md" "status/peer_comms.jsonl" "status/peer_comms.jsonl.*" "status/.peer_comms.jsonl.*" "status/evidence/")
+GITIGNORE_PATTERNS=("AGENT_BUS.md" "status/peer_comms.jsonl" "status/peer_comms.jsonl.*" "status/.peer_comms.jsonl.*" "status/evidence/" ".overwatch/*.state")
 
 # Compute which patterns are still missing from an existing .gitignore.
 missing_patterns() {
@@ -491,7 +491,7 @@ elif [[ -f "$LEASE_SCRIPT" ]]; then
 fi
 
 # 7. Hints for local runtime files
-echo "[HINT] Add '.overwatch/watch.state' (watcher offset state) to .gitignore; commit .overwatch/secret-allowlist."
+echo "[HINT] Add '.overwatch/*.state' (watcher offset state) to .gitignore; commit .overwatch/secret-allowlist."
 if git -C "$TARGET_ABS" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
    && git -C "$TARGET_ABS" check-ignore -q .overwatch/secret-allowlist 2>/dev/null; then
   echo "[HINT] .overwatch/secret-allowlist is git-ignored (e.g. by a '*secret*' rule); add '!.overwatch/secret-allowlist' to .gitignore to share it."

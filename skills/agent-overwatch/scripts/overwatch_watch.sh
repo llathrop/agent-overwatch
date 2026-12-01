@@ -12,25 +12,28 @@
 #   LEASE stale: <id> last_seen <ts>        coordinator lease has expired
 #   LEASE holder changed: <old> -> <new>    lease moved to a different id
 #   PEER: <id> <from> -> <to> | <type> <s>  new peer_comms.jsonl control message
+#   UNACKED: <id> to=<to> age=<m>m (<type>) QA_REQ/BRIEF past --qa-req-timeout
 #
-# Seen bus entries, secret hits and peer messages are content-hashed in the
-# state file (hashes only, never raw lines or secret text), so a truncated or
-# rewritten log is never re-emitted.
+# Seen bus entries, secret hits, peer messages, and unacked alerts are
+# content-hashed in the state file (hashes only, never raw lines or secret
+# text), so a truncated or rewritten log is never re-emitted.
 #
 # Exits 0 on every normal run (2 on usage errors). In --once mode it prints
 # nothing when nothing is new.
 # -----------------------------------------------------------------------------
 set -uo pipefail
 
-BUS="./AGENT_BUS.md"
+BUS_LIST=()
+PEER_LIST=()
 STATE=".overwatch/watch.state"
 ALLOWLIST=".overwatch/secret-allowlist"
 LEASE=""
-PEER_COMMS=""
 INTERVAL=120
 ONCE=false
 SINCE_NOW=false
 CHECK_TIMEOUT=60
+QA_REQ_TIMEOUT=""
+QA_REQ_TIMEOUT_SET=false
 CHECKS=()
 # Cap the number of remembered content hashes so watch.state stays bounded.
 SEEN_CAP=2000
@@ -40,12 +43,15 @@ show_help() {
 Agent Overwatch — Bus / Secret / Health Watcher
 
 Usage:
-  overwatch_watch.sh [--bus PATH] [--state FILE] [--interval SEC] [--once]
+  overwatch_watch.sh [--bus PATH]... [--state FILE] [--interval SEC] [--once]
                      [--check 'CMD']... [--allowlist FILE] [--lease FILE]
                      [--check-timeout SEC] [--since-now]
+                     [--peer-comms PATH]... [--qa-req-timeout MIN]
 
 Options:
-  --bus PATH          Bus file to follow (default: ./AGENT_BUS.md).
+  --bus PATH          Bus file to follow (repeatable; default: ./AGENT_BUS.md).
+                      When multiple --bus paths are given, BUS:/SECRET? lines
+                      are prefixed with [<path>].
   --state FILE        Offset state file (default: .overwatch/watch.state).
                       Handles truncation/rewrite of the bus by rescanning.
   --interval SEC      Loop period in seconds (default: 120). Ignored with --once.
@@ -57,18 +63,24 @@ Options:
                       are not reported (default: .overwatch/secret-allowlist).
                       Each pattern is tested against the matched text and, for
                       key=value hits, against the value alone.
-  --lease FILE        Coordinator lease (default: <bus dir>/status/coordinator.lease).
-  --peer-comms PATH   Peer control-plane JSONL (peer_comms.jsonl) to follow.
-                      New messages print: PEER: <id> <from> -> <to> | <type> <summary>
-                      (redacted if a field matches a secret pattern).
-  --since-now         With no state yet, start at the current end of the bus
-                      instead of reporting every existing header.
+  --lease FILE        Coordinator lease (default: <first bus dir>/status/coordinator.lease).
+  --peer-comms PATH   Peer control-plane JSONL (peer_comms.jsonl) to follow
+                      (repeatable). New messages print:
+                      PEER: <id> <from> -> <to> | <type> <summary>
+                      (prefixed with [<path>] when multiple --peer-comms are
+                      given; redacted if a field matches a secret pattern).
+  --qa-req-timeout MIN Alert once when a QA_REQ or BRIEF in --peer-comms goes
+                      unanswered for >= MIN minutes:
+                      UNACKED: <id> to=<to> age=<m>m (<type>)
+  --since-now         With no state yet, start at the current end of the bus /
+                      peer-comms instead of reporting every existing record.
   -h, --help          Show this help.
 
-Output prefixes: "BUS: ", "SECRET? ", "CHECK-FAIL ", "LEASE ", "PEER: ".
-The --state file is refused if it resolves to the same path as --bus or
---peer-comms. Seen bus entries, secret hits and peer messages are content-hashed
-in the state file (hashes only) so a truncated or rewritten log is not re-emitted.
+Output prefixes: "BUS: ", "SECRET? ", "CHECK-FAIL ", "LEASE ", "PEER: ", "UNACKED: ".
+The --state file is refused if it resolves to the same path as any --bus or
+--peer-comms. Seen bus entries, secret hits, peer messages, and unacked alerts
+are content-hashed in the state file (hashes only) so a truncated or rewritten
+log is not re-emitted.
 Example (background watcher / plain loop):
   overwatch_watch.sh --interval 120 --check 'curl -fsS http://localhost:8080/health'
 EOF
@@ -81,26 +93,37 @@ while [[ $# -gt 0 ]]; do
     -h|--help) show_help; exit 0 ;;
     --once) ONCE=true; shift ;;
     --since-now) SINCE_NOW=true; shift ;;
-    --bus|--state|--interval|--check|--allowlist|--lease|--check-timeout|--peer-comms)
+    --bus|--state|--interval|--check|--allowlist|--lease|--check-timeout|--peer-comms|--qa-req-timeout)
       [[ $# -ge 2 ]] || die_usage "$1 requires a value"
       case "$1" in
-        --bus) BUS="$2" ;;
+        --bus) BUS_LIST+=("$2") ;;
         --state) STATE="$2" ;;
         --interval) INTERVAL="$2" ;;
         --check) CHECKS+=("$2") ;;
         --allowlist) ALLOWLIST="$2" ;;
         --lease) LEASE="$2" ;;
         --check-timeout) CHECK_TIMEOUT="$2" ;;
-        --peer-comms) PEER_COMMS="$2" ;;
+        --peer-comms) PEER_LIST+=("$2") ;;
+        --qa-req-timeout) QA_REQ_TIMEOUT="$2"; QA_REQ_TIMEOUT_SET=true ;;
       esac
       shift 2 ;;
     *) die_usage "Unknown argument: $1" ;;
   esac
 done
 
+if [[ ${#BUS_LIST[@]} -eq 0 ]]; then
+  BUS_LIST=("./AGENT_BUS.md")
+fi
 [[ "$INTERVAL" =~ ^[0-9]+$ && "$INTERVAL" -ge 1 ]] || die_usage "--interval must be a positive integer"
 [[ "$CHECK_TIMEOUT" =~ ^[0-9]+$ && "$CHECK_TIMEOUT" -ge 1 ]] || die_usage "--check-timeout must be a positive integer"
-[[ -n "$LEASE" ]] || LEASE="$(dirname "$BUS")/status/coordinator.lease"
+if [[ "$QA_REQ_TIMEOUT_SET" == true ]]; then
+  [[ "$QA_REQ_TIMEOUT" =~ ^[0-9]+$ && "$((10#$QA_REQ_TIMEOUT))" -ge 1 ]] || die_usage "--qa-req-timeout must be a positive integer"
+  QA_REQ_TIMEOUT=$((10#$QA_REQ_TIMEOUT))
+fi
+if [[ -n "${OVERWATCH_NOW_EPOCH:-}" ]]; then
+  [[ "${OVERWATCH_NOW_EPOCH}" =~ ^[0-9]+$ ]] || die_usage "OVERWATCH_NOW_EPOCH must be a non-negative integer"
+fi
+[[ -n "$LEASE" ]] || LEASE="$(dirname "${BUS_LIST[0]}")/status/coordinator.lease"
 
 # Canonicalize a path for identity comparison (resolves symlinks/.. when the
 # file exists; otherwise normalizes the parent dir + basename).
@@ -116,15 +139,19 @@ canon_path() { # $1 = path -> canonical path (best effort, portable)
   fi
 }
 
-# The state file must never alias the bus or the peer-comms file: a watcher that
-# wrote its offsets over the log it watches would corrupt the log.
+# The state file must never alias any bus or peer-comms file: a watcher that
+# wrote its offsets over a log it watches would corrupt the log.
 STATE_CANON="$(canon_path "$STATE")"
-if [[ "$STATE_CANON" == "$(canon_path "$BUS")" ]]; then
-  die_usage "--state must not be the same path as --bus ($STATE)"
-fi
-if [[ -n "$PEER_COMMS" && "$STATE_CANON" == "$(canon_path "$PEER_COMMS")" ]]; then
-  die_usage "--state must not be the same path as --peer-comms ($STATE)"
-fi
+for _p in "${BUS_LIST[@]}"; do
+  if [[ "$STATE_CANON" == "$(canon_path "$_p")" ]]; then
+    die_usage "--state must not be the same path as --bus ($STATE)"
+  fi
+done
+for _p in ${PEER_LIST[@]+"${PEER_LIST[@]}"}; do
+  if [[ "$STATE_CANON" == "$(canon_path "$_p")" ]]; then
+    die_usage "--state must not be the same path as --peer-comms ($STATE)"
+  fi
+done
 
 # -----------------------------------------------------------------------------
 # Secret patterns: "name|flags|ERE". Same family as verify_atomic_branch.sh,
@@ -179,8 +206,9 @@ allowlisted() { # $1 = text
 # redaction and dedups on hash(pattern + line text) via the S_SEEN_SEC set, so a
 # truncated/rewritten log never re-alerts on a secret already reported. Only the
 # hash is remembered — never the matched line or secret text.
-scan_secrets() { # $1=file $2=label $3=line-number base
-  local file="$1" label="$2" base="$3" entry name flags re gflags hits l lnum match value sh
+scan_secrets() { # $1=file $2=label $3=line-number base [$4=prefix] [$5=hash_prefix]
+  local file="$1" label="$2" base="$3" prefix="${4:-}" hpref="${5:-}"
+  local entry name flags re gflags hits l lnum match value sh
   for entry in "${SECRET_PATTERNS[@]}"; do
     name="${entry%%|*}"; entry="${entry#*|}"
     flags="${entry%%|*}"; re="${entry#*|}"
@@ -195,14 +223,18 @@ scan_secrets() { # $1=file $2=label $3=line-number base
         if allowlisted "$value"; then continue; fi
       fi
       if allowlisted "$match"; then continue; fi
-      sh="$(printf '%s\n%s' "$name" "$match" | content_hash)"
+      if [[ -n "$hpref" ]]; then
+        sh="$(printf '%s\n%s\n%s' "$hpref" "$name" "$match" | content_hash)"
+      else
+        sh="$(printf '%s\n%s' "$name" "$match" | content_hash)"
+      fi
       if seen_has "$S_SEEN_SEC" "$sh"; then
         # Already reported; still record the line for header redaction.
         echo "$lnum" >> "$WORK_DIR/hitlines"
         continue
       fi
       seen_add S_SEEN_SEC "$sh"
-      echo "SECRET? ${label}:$((lnum + base)) ${name}"
+      echo "SECRET? ${prefix}${label}:$((lnum + base)) ${name}"
       echo "$lnum" >> "$WORK_DIR/hitlines"
     done <<< "$hits"
   done
@@ -222,18 +254,82 @@ has_secret() {
 # content_hash: a short stable hash of its stdin (cksum is universal; its
 # "<crc> <bytes>" output distinguishes same-CRC/different-length inputs).
 content_hash() { cksum | tr -d ' '; }
+path_key() { canon_path "$1" | content_hash; }
 
 # ---------------------------- state (key=value) ------------------------------
 # Plain variables (no associative arrays) so this runs on bash 3.2 as well.
 # Seen-hash sets are stored as a single space-separated token list per key; only
 # hashes/counters live in the state file — never raw log lines or secret text.
 S_OFFSET=""; S_OFFSET_HASH=""; S_LEASE_ID=""; S_LEASE_WARNED=""
-S_SEEN_BUS=""; S_SEEN_SEC=""; S_SEEN_PEER=""; S_STREAKS=""; S_PEER_OFFSET=""; S_PEER_OFFSET_HASH=""
+S_SEEN_BUS=""; S_SEEN_SEC=""; S_SEEN_PEER=""; S_SEEN_UNACKED=""
+S_STREAKS=""; S_PEER_OFFSET=""; S_PEER_OFFSET_HASH=""
+S_BUS_KEYS=""; S_PEER_KEYS=""
+
+key_list_add() { # $1 = var name, $2 = key
+  local cur="${!1}"
+  case " $cur " in *" $2 "*) return 0 ;; esac
+  cur="${cur} $2"
+  cur="${cur# }"
+  printf -v "$1" '%s' "$cur"
+}
+
+bus_state_get() { # $1 = key, $2 = index -> prints "off|hash"
+  local k="$1" idx="$2" vo="AO_BUS_OFF_${1}" vh="AO_BUS_HASH_${1}"
+  if [[ -n "${!vo:-}" ]]; then
+    printf '%s|%s' "${!vo}" "${!vh:-}"
+  elif (( idx == 0 )) && [[ -n "$S_OFFSET" ]]; then
+    printf '%s|%s' "$S_OFFSET" "$S_OFFSET_HASH"
+  else
+    printf '|'
+  fi
+}
+
+bus_state_set() { # $1 = key, $2 = index, $3 = off, $4 = hash
+  local k="$1" idx="$2" off="$3" h="$4"
+  key_list_add S_BUS_KEYS "$k"
+  printf -v "AO_BUS_OFF_${k}" '%s' "$off"
+  printf -v "AO_BUS_HASH_${k}" '%s' "$h"
+  if (( idx == 0 )); then
+    S_OFFSET="$off"
+    S_OFFSET_HASH="$h"
+  fi
+}
+
+peer_state_get() { # $1 = key, $2 = index -> prints "off|hash"
+  local k="$1" idx="$2" vo="AO_PEER_OFF_${1}" vh="AO_PEER_HASH_${1}"
+  if [[ -n "${!vo:-}" ]]; then
+    printf '%s|%s' "${!vo}" "${!vh:-}"
+  elif (( idx == 0 )) && [[ -n "$S_PEER_OFFSET" ]]; then
+    printf '%s|%s' "$S_PEER_OFFSET" "$S_PEER_OFFSET_HASH"
+  else
+    printf '|'
+  fi
+}
+
+peer_state_set() { # $1 = key, $2 = index, $3 = off, $4 = hash
+  local k="$1" idx="$2" off="$3" h="$4"
+  key_list_add S_PEER_KEYS "$k"
+  printf -v "AO_PEER_OFF_${k}" '%s' "$off"
+  printf -v "AO_PEER_HASH_${k}" '%s' "$h"
+  if (( idx == 0 )); then
+    S_PEER_OFFSET="$off"
+    S_PEER_OFFSET_HASH="$h"
+  fi
+}
+
 read_state() {
-  S_OFFSET=""; S_OFFSET_HASH=""; S_LEASE_ID=""; S_LEASE_WARNED=""
-  S_SEEN_BUS=""; S_SEEN_SEC=""; S_SEEN_PEER=""; S_STREAKS=""; S_PEER_OFFSET=""; S_PEER_OFFSET_HASH=""
-  [[ -f "$STATE" ]] || return 0
   local k v
+  for k in $S_BUS_KEYS; do
+    unset "AO_BUS_OFF_${k}" "AO_BUS_HASH_${k}" 2>/dev/null || true
+  done
+  for k in $S_PEER_KEYS; do
+    unset "AO_PEER_OFF_${k}" "AO_PEER_HASH_${k}" 2>/dev/null || true
+  done
+  S_OFFSET=""; S_OFFSET_HASH=""; S_LEASE_ID=""; S_LEASE_WARNED=""
+  S_SEEN_BUS=""; S_SEEN_SEC=""; S_SEEN_PEER=""; S_SEEN_UNACKED=""
+  S_STREAKS=""; S_PEER_OFFSET=""; S_PEER_OFFSET_HASH=""
+  S_BUS_KEYS=""; S_PEER_KEYS=""
+  [[ -f "$STATE" ]] || return 0
   while IFS='=' read -r k v; do
     v="${v%$'\r'}"
     case "$k" in
@@ -244,24 +340,49 @@ read_state() {
       seen_bus) S_SEEN_BUS="$v" ;;
       seen_sec) S_SEEN_SEC="$v" ;;
       seen_peer) S_SEEN_PEER="$v" ;;
+      seen_unacked) S_SEEN_UNACKED="$v" ;;
       streaks) S_STREAKS="$v" ;;
       peer_offset) S_PEER_OFFSET="$v" ;;
       peer_offset_hash) S_PEER_OFFSET_HASH="$v" ;;
+      bus_*)
+        k="${k#bus_}"
+        if [[ "$k" =~ ^[0-9]+$ ]]; then
+          key_list_add S_BUS_KEYS "$k"
+          printf -v "AO_BUS_OFF_${k}" '%s' "${v%%|*}"
+          printf -v "AO_BUS_HASH_${k}" '%s' "${v#*|}"
+        fi
+        ;;
+      peer_*)
+        k="${k#peer_}"
+        if [[ "$k" =~ ^[0-9]+$ ]]; then
+          key_list_add S_PEER_KEYS "$k"
+          printf -v "AO_PEER_OFF_${k}" '%s' "${v%%|*}"
+          printf -v "AO_PEER_HASH_${k}" '%s' "${v#*|}"
+        fi
+        ;;
     esac
   done < "$STATE"
 }
 write_state() {
-  local dir tmp
+  local dir tmp k vo vh
   dir="$(dirname "$STATE")"
   mkdir -p "$dir" 2>/dev/null || { echo "[WARN] cannot create $dir" >&2; return 0; }
   tmp="$(mktemp "$dir/.watch.state.XXXXXX")" || return 0
   {
     printf 'offset=%s\noffset_hash=%s\nlease_id=%s\nlease_warned=%s\n' \
       "$S_OFFSET" "$S_OFFSET_HASH" "$S_LEASE_ID" "$S_LEASE_WARNED"
-    printf 'seen_bus=%s\nseen_sec=%s\nseen_peer=%s\nstreaks=%s\n' \
-      "$S_SEEN_BUS" "$S_SEEN_SEC" "$S_SEEN_PEER" "$S_STREAKS"
+    printf 'seen_bus=%s\nseen_sec=%s\nseen_peer=%s\nseen_unacked=%s\nstreaks=%s\n' \
+      "$S_SEEN_BUS" "$S_SEEN_SEC" "$S_SEEN_PEER" "$S_SEEN_UNACKED" "$S_STREAKS"
     printf 'peer_offset=%s\npeer_offset_hash=%s\n' \
       "$S_PEER_OFFSET" "$S_PEER_OFFSET_HASH"
+    for k in $S_BUS_KEYS; do
+      vo="AO_BUS_OFF_${k}"; vh="AO_BUS_HASH_${k}"
+      printf 'bus_%s=%s|%s\n' "$k" "${!vo:-}" "${!vh:-}"
+    done
+    for k in $S_PEER_KEYS; do
+      vo="AO_PEER_OFF_${k}"; vh="AO_PEER_HASH_${k}"
+      printf 'peer_%s=%s|%s\n' "$k" "${!vo:-}" "${!vh:-}"
+    done
   } > "$tmp"
   mv -f "$tmp" "$STATE"
 }
@@ -289,30 +410,38 @@ seen_add() { # $1 = state var name, $2 = hash
 }
 
 # ------------------------------- bus pass ------------------------------------
-check_bus() {
-  if [[ ! -f "$BUS" ]]; then
-    echo "[WARN] bus not found: $BUS" >&2
+check_bus_one() { # $1 = bus_file, $2 = index, $3 = prefix
+  local bus_file="$1" idx="$2" prefix="$3"
+  if [[ ! -f "$bus_file" ]]; then
+    echo "[WARN] bus not found: $bus_file" >&2
     return 0
   fi
-  local total offset start new hdr lnum text
-  total="$(wc -l < "$BUS" | tr -d ' ')"
-  # Count a final line without trailing newline too.
-  if [[ -s "$BUS" && -n "$(tail -c 1 "$BUS")" ]]; then total=$((total + 1)); fi
+  local key st stored_off stored_hash total offset start new hdr lnum text bcanon hpref=""
+  key="$(path_key "$bus_file")"
+  st="$(bus_state_get "$key" "$idx")"
+  stored_off="${st%%|*}"
+  stored_hash="${st#*|}"
+  bcanon="$(canon_path "$bus_file")"
+  (( idx > 0 )) && hpref="$bcanon"
 
-  if [[ -z "$S_OFFSET" ]]; then
+  total="$(wc -l < "$bus_file" | tr -d ' ')"
+  # Count a final line without trailing newline too.
+  if [[ -s "$bus_file" && -n "$(tail -c 1 "$bus_file")" ]]; then total=$((total + 1)); fi
+
+  if [[ -z "$stored_off" ]]; then
     if [[ "$SINCE_NOW" == true ]]; then
-      S_OFFSET="$total"; S_OFFSET_HASH="$( [[ $total -gt 0 ]] && prefix_hash "$BUS" "$total" )"
+      bus_state_set "$key" "$idx" "$total" "$( (( total > 0 )) && prefix_hash "$bus_file" "$total" )"
       return 0
     fi
     offset=0
   else
-    offset="$S_OFFSET"
+    offset="$stored_off"
     [[ "$offset" =~ ^[0-9]+$ ]] || offset=0
     if (( offset > total )); then
-      echo "BUS: (bus shrank from $offset to $total lines; rescanning from the top)"
+      echo "BUS: ${prefix}(bus shrank from $offset to $total lines; rescanning from the top)"
       offset=0
-    elif (( offset > 0 )) && [[ "$(prefix_hash "$BUS" "$offset")" != "$S_OFFSET_HASH" ]]; then
-      echo "BUS: (bus rewritten within its first $offset lines; rescanning from the top)"
+    elif (( offset > 0 )) && [[ "$(prefix_hash "$bus_file" "$offset")" != "$stored_hash" ]]; then
+      echo "BUS: ${prefix}(bus rewritten within its first $offset lines; rescanning from the top)"
       offset=0
     fi
   fi
@@ -320,9 +449,9 @@ check_bus() {
   if (( total > offset )); then
     start=$((offset + 1))
     new="$WORK_DIR/new"
-    tail -n "+$start" "$BUS" > "$new"
+    tail -n "+$start" "$bus_file" > "$new"
     : > "$WORK_DIR/hitlines"
-    scan_secrets "$new" "$BUS" "$offset"
+    scan_secrets "$new" "$bus_file" "$offset" "$prefix" "$hpref"
     hdr="$(grep -nE '^### \[[0-9]{4}-' "$new" || true)"
     if [[ -n "$hdr" ]]; then
       local hh
@@ -330,21 +459,34 @@ check_bus() {
         lnum="${l%%:*}"; text="${l#*:}"; text="${text#\#\#\# }"
         # Dedup on the raw header text so a rewrite/truncation that forces a
         # rescan never re-emits a header already reported. Only the hash is kept.
-        hh="$(printf '%s' "$text" | content_hash)"
+        if [[ -n "$hpref" ]]; then
+          hh="$(printf '%s\n%s' "$hpref" "$text" | content_hash)"
+        else
+          hh="$(printf '%s' "$text" | content_hash)"
+        fi
         if seen_has "$S_SEEN_BUS" "$hh"; then
           continue
         fi
         seen_add S_SEEN_BUS "$hh"
         if grep -qx "$lnum" "$WORK_DIR/hitlines"; then
-          echo "BUS: <header at line $((lnum + offset)) redacted: possible secret>"
+          echo "BUS: ${prefix}<header at line $((lnum + offset)) redacted: possible secret>"
         else
-          echo "BUS: ${text:0:240}"
+          echo "BUS: ${prefix}${text:0:240}"
         fi
       done <<< "$hdr"
     fi
   fi
-  S_OFFSET="$total"
-  S_OFFSET_HASH="$( (( total > 0 )) && prefix_hash "$BUS" "$total" )"
+  bus_state_set "$key" "$idx" "$total" "$( (( total > 0 )) && prefix_hash "$bus_file" "$total" )"
+}
+
+check_bus() {
+  local idx=0 multi=false prefix="" bf
+  (( ${#BUS_LIST[@]} > 1 )) && multi=true
+  for bf in "${BUS_LIST[@]}"; do
+    [[ "$multi" == true ]] && prefix="[${bf}] "
+    check_bus_one "$bf" "$idx" "$prefix"
+    idx=$((idx + 1))
+  done
 }
 
 # streak_get IDX -> current failure streak count for check IDX (0 if none)
@@ -585,16 +727,18 @@ function parse_str_array(s, p,   len, c, elem, count, csv) {
   p++
   count = 0
   csv = ""
+  delete to_elems
   while (p <= len) {
     p = skip_ws(s, p)
     if (p > len) break
     c = substr(s, p, 1)
-    if (c == "]") { g_pos = p + 1; return csv }
+    if (c == "]") { g_pos = p + 1; to_count = count; return csv }
     if (c == ",") { p++; continue }
     if (c == "\"") {
       elem = parse_str(s, p)
       p = g_pos
       count++
+      to_elems[count] = elem
       csv = (count == 1) ? elem : (csv "," elem)
     } else {
       skip_val(s, p)
@@ -602,10 +746,13 @@ function parse_str_array(s, p,   len, c, elem, count, csv) {
     }
   }
   g_pos = p
+  to_count = count
   return csv
 }
 function parse_obj(s,   len, p, c, k, v) {
   delete fields
+  delete to_elems
+  to_count = 0
   len = length(s)
   p = skip_ws(s, 1)
   if (p > len || substr(s, p, 1) != "{") return 0
@@ -627,6 +774,10 @@ function parse_obj(s,   len, p, c, k, v) {
       v = parse_str(s, p)
       p = g_pos
       fields[k] = v
+      if (k == "to") {
+        to_count = 1
+        to_elems[1] = v
+      }
     } else if (c == "[" && k == "to") {
       fields[k] = parse_str_array(s, p)
       p = g_pos
@@ -641,12 +792,59 @@ function clean_line(v) {
   gsub(/[\r\n]/, " ", v)
   return v
 }
+function is_leap(y) {
+  return (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0))
+}
+function days_from_civil(y, m, d,   era, yoe, doy, doe) {
+  if (m <= 2) y -= 1
+  era = (y >= 0) ? int(y / 400) : int((y - 399) / 400)
+  yoe = y - era * 400
+  doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
+  doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+}
+function iso_to_epoch(ts,   y, m, d, hh, mm, ss, md) {
+  if (ts !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9](Z| UTC)?$/) return -1
+  y = substr(ts, 1, 4) + 0
+  m = substr(ts, 6, 2) + 0
+  d = substr(ts, 9, 2) + 0
+  hh = substr(ts, 12, 2) + 0
+  mm = substr(ts, 15, 2) + 0
+  ss = substr(ts, 18, 2) + 0
+  if (m < 1 || m > 12 || d < 1 || hh > 23 || mm > 59 || ss > 60) return -1
+  if (m == 2) md = is_leap(y) ? 29 : 28
+  else if (m == 4 || m == 6 || m == 9 || m == 11) md = 30
+  else md = 31
+  if (d > md) return -1
+  if (ss == 60) ss = 59
+  return days_from_civil(y, m, d) * 86400 + hh * 3600 + mm * 60 + ss
+}
+BEGIN {
+  mode = ENVIRON["AO_MODE"]
+  rn = 0
+}
 {
+  if ($0 == "" || substr($0, 1, 1) != "{") next
   if (!parse_obj($0)) next
-  if (ENVIRON["AO_MODE"] == "field") {
+  if (mode == "field") {
     k = ENVIRON["AO_KEY"]
     if (k in fields) printf "%s\n", fields[k]
     exit
+  }
+  if (mode == "unacked") {
+    rn++
+    rec_ts[rn] = clean_line(fields["ts"])
+    rec_id[rn] = clean_line(fields["id"])
+    rec_from[rn] = clean_line(fields["from"])
+    rec_to[rn] = clean_line(fields["to"])
+    rec_to_n[rn] = to_count
+    for (ti = 1; ti <= to_count; ti++) {
+      rec_to_el[rn, ti] = clean_line(to_elems[ti])
+    }
+    rec_type[rn] = clean_line(fields["type"])
+    rec_ref[rn] = clean_line(fields["ref"])
+    rec_sum[rn] = clean_line(fields["summary"])
+    next
   }
   printf "%s\n%s\n%s\n%s\n%s\n",
     clean_line(fields["id"]),
@@ -655,6 +853,49 @@ function clean_line(v) {
     clean_line(fields["type"]),
     clean_line(fields["summary"])
   exit
+}
+END {
+  if (mode == "unacked") {
+    now_ep = ENVIRON["AO_NOW_EPOCH"] + 0
+    tout = ENVIRON["AO_TIMEOUT"] + 0
+    for (i = 1; i <= rn; i++) {
+      rt = rec_type[i]
+      if (rt != "QA_REQ" && rt != "BRIEF") continue
+      rid = rec_id[i]
+      if (rid == "") continue
+      ep = iso_to_epoch(rec_ts[i])
+      if (ep < 0) continue
+      diff = now_ep - ep
+      age_min = (diff <= 0) ? 0 : int(diff / 60)
+      if (age_min < tout) continue
+      answered = 0
+      rfrom = rec_from[i]
+      gsub(/^[ \t]+|[ \t]+$/, "", rfrom)
+      rref = rec_ref[i]
+      gsub(/^[ \t]+|[ \t]+$/, "", rref)
+      for (j = i + 1; j <= rn; j++) {
+        at = rec_type[j]
+        if (at != "ACK" && at != "STATUS" && at != "QA_VERDICT" && at != "RESULT") continue
+        af = rec_from[j]
+        gsub(/^[ \t]+|[ \t]+$/, "", af)
+        in_to = 0
+        for (ti = 1; ti <= rec_to_n[i]; ti++) {
+          tel = rec_to_el[i, ti]
+          gsub(/^[ \t]+|[ \t]+$/, "", tel)
+          if (tel != "" && af == tel) { in_to = 1; break }
+        }
+        if (af != "" && af == rfrom && !in_to) continue
+        if (in_to) { answered = 1; break }
+        if (rid != "" && index(rec_sum[j], rid) > 0) { answered = 1; break }
+        aref = rec_ref[j]
+        gsub(/^[ \t]+|[ \t]+$/, "", aref)
+        if (rt == "QA_REQ" && index(tolower(af), "qa") > 0 && rref != "" && aref == rref) { answered = 1; break }
+      }
+      if (!answered) {
+        printf "%s\n%s\n%d\n%s\n", rid, rec_to[i], age_min, rt
+      }
+    }
+  }
 }
 AWK_EOF
 
@@ -711,25 +952,38 @@ for k in ("id", "from", "to", "type", "summary"):
   fi
 }
 
-check_peer_comms() {
-  [[ -n "$PEER_COMMS" ]] || return 0
-  [[ -f "$PEER_COMMS" ]] || return 0
-  local total offset start new line hh id from to type summary raw
-  total="$(wc -l < "$PEER_COMMS" | tr -d ' ')"
-  if [[ -s "$PEER_COMMS" && -n "$(tail -c 1 "$PEER_COMMS")" ]]; then total=$((total + 1)); fi
+check_peer_one() { # $1 = peer_file, $2 = index, $3 = prefix
+  local peer_file="$1" idx="$2" prefix="$3"
+  [[ -f "$peer_file" ]] || return 0
+  local key st stored_off stored_hash total offset start new line hh id from to type summary raw
+  key="$(path_key "$peer_file")"
+  st="$(peer_state_get "$key" "$idx")"
+  stored_off="${st%%|*}"
+  stored_hash="${st#*|}"
 
-  offset="$S_PEER_OFFSET"
-  [[ "$offset" =~ ^[0-9]+$ ]] || offset=0
-  if (( offset > total )); then
+  total="$(wc -l < "$peer_file" | tr -d ' ')"
+  if [[ -s "$peer_file" && -n "$(tail -c 1 "$peer_file")" ]]; then total=$((total + 1)); fi
+
+  if [[ -z "$stored_off" ]]; then
+    if [[ "$SINCE_NOW" == true ]]; then
+      peer_state_set "$key" "$idx" "$total" "$( (( total > 0 )) && prefix_hash "$peer_file" "$total" )"
+      return 0
+    fi
     offset=0
-  elif (( offset > 0 )) && [[ "$(prefix_hash "$PEER_COMMS" "$offset")" != "$S_PEER_OFFSET_HASH" ]]; then
-    offset=0
+  else
+    offset="$stored_off"
+    [[ "$offset" =~ ^[0-9]+$ ]] || offset=0
+    if (( offset > total )); then
+      offset=0
+    elif (( offset > 0 )) && [[ "$(prefix_hash "$peer_file" "$offset")" != "$stored_hash" ]]; then
+      offset=0
+    fi
   fi
 
   if (( total > offset )); then
     start=$((offset + 1))
     new="$WORK_DIR/peernew"
-    tail -n "+$start" "$PEER_COMMS" > "$new"
+    tail -n "+$start" "$peer_file" > "$new"
     while IFS= read -r line || [[ -n "$line" ]]; do
       [[ -n "$line" ]] || continue
       [[ "$line" == \{* ]] || continue
@@ -748,16 +1002,169 @@ check_peer_comms() {
       # Redact the whole line if any field (or raw escaped JSON) looks like a secret.
       raw="${id} ${from} ${to} ${type} ${summary}"
       if has_secret "$id"; then
-        printf 'PEER: <redacted id: possible secret>\n'
+        printf 'PEER: %s<redacted id: possible secret>\n' "$prefix"
       elif has_secret "$raw" || has_secret "$line"; then
-        printf 'PEER: %s <redacted: possible secret>\n' "${id:-<unknown>}"
+        printf 'PEER: %s%s <redacted: possible secret>\n' "$prefix" "${id:-<unknown>}"
       else
-        printf 'PEER: %s %s -> %s | %s %s\n' "$id" "$from" "$to" "$type" "$summary"
+        printf 'PEER: %s%s %s -> %s | %s %s\n' "$prefix" "$id" "$from" "$to" "$type" "$summary"
       fi
     done < "$new"
   fi
-  S_PEER_OFFSET="$total"
-  S_PEER_OFFSET_HASH="$( (( total > 0 )) && prefix_hash "$PEER_COMMS" "$total" )"
+  peer_state_set "$key" "$idx" "$total" "$( (( total > 0 )) && prefix_hash "$peer_file" "$total" )"
+}
+
+check_peer_comms() {
+  local idx=0 multi=false prefix="" pf
+  (( ${#PEER_LIST[@]} > 1 )) && multi=true
+  for pf in ${PEER_LIST[@]+"${PEER_LIST[@]}"}; do
+    [[ "$multi" == true ]] && prefix="[${pf}] "
+    check_peer_one "$pf" "$idx" "$prefix"
+    idx=$((idx + 1))
+  done
+}
+
+unacked_scan() { # $1 = peer_file, $2 = now_epoch, $3 = timeout_min
+  local peer_file="$1" now_ep="$2" tout="$3" rc=0
+  if command -v python3 >/dev/null 2>&1; then
+    AO_NOW_EPOCH="$now_ep" AO_TIMEOUT="$tout" python3 -c '
+import json, os, re, sys
+from datetime import datetime, timezone
+
+now_epoch = int(os.environ["AO_NOW_EPOCH"])
+timeout_min = int(os.environ["AO_TIMEOUT"])
+TS_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:Z| UTC)?$")
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+ANS_TYPES = {"ACK", "STATUS", "QA_VERDICT", "RESULT"}
+
+def parse_ts(ts):
+    m = TS_RE.match(ts)
+    if not m:
+        return None
+    y, mo, d, hh, mm, ss = (int(x) for x in m.groups())
+    if ss == 60:
+        ss = 59
+    try:
+        dt = datetime(y, mo, d, hh, mm, ss, tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return int((dt - EPOCH).total_seconds())
+
+def clean(v):
+    return ("" if v is None else str(v)).replace("\r", " ").replace("\n", " ")
+
+recs = []
+with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as fh:
+    for raw in fh:
+        line = raw.rstrip("\r\n")
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        to_val = obj.get("to", [])
+        if isinstance(to_val, list):
+            to_list = [clean(x).strip() for x in to_val if clean(x).strip()]
+            to_csv = ",".join(clean(x) for x in to_val)
+        elif to_val is None:
+            to_list = []
+            to_csv = ""
+        else:
+            sval = clean(to_val).strip()
+            to_list = [sval] if sval else []
+            to_csv = clean(to_val)
+        recs.append({
+            "ts": clean(obj.get("ts", "")),
+            "id": clean(obj.get("id", "")),
+            "from": clean(obj.get("from", "")),
+            "to_list": to_list,
+            "to_csv": to_csv,
+            "type": clean(obj.get("type", "")),
+            "ref": clean(obj.get("ref", "")),
+            "summary": clean(obj.get("summary", "")),
+        })
+
+for i, r in enumerate(recs):
+    if r["type"] not in ("QA_REQ", "BRIEF"):
+        continue
+    if not r["id"]:
+        continue
+    ep = parse_ts(r["ts"])
+    if ep is None:
+        continue
+    age_min = (now_epoch - ep) // 60
+    if age_min < 0:
+        age_min = 0
+    if age_min < timeout_min:
+        continue
+    answered = False
+    rfrom = r["from"].strip()
+    to_set = set(r["to_list"])
+    rref = r["ref"].strip()
+    for j in range(i + 1, len(recs)):
+        a = recs[j]
+        if a["type"] not in ANS_TYPES:
+            continue
+        afrom = a["from"].strip()
+        if afrom and afrom == rfrom and afrom not in to_set:
+            continue
+        if afrom in to_set:
+            answered = True
+            break
+        if r["id"] and r["id"] in a["summary"]:
+            answered = True
+            break
+        aref = a["ref"].strip()
+        if r["type"] == "QA_REQ" and "qa" in afrom.lower() and rref and aref == rref:
+            answered = True
+            break
+    if not answered:
+        sys.stdout.write("%s\n%s\n%d\n%s\n" % (r["id"], r["to_csv"], age_min, r["type"]))
+' "$peer_file" || rc=$?
+  else
+    LC_ALL=C AO_MODE=unacked AO_NOW_EPOCH="$now_ep" AO_TIMEOUT="$tout" \
+      awk "$PEER_JSON_AWK" "$peer_file" || rc=$?
+  fi
+  if (( rc != 0 )); then
+    echo "[WARN] unacked_scan parser failed for ${peer_file} (rc=${rc})" >&2
+    return 0
+  fi
+}
+
+check_unacked_requests() {
+  [[ -n "$QA_REQ_TIMEOUT" ]] || return 0
+  [[ ${#PEER_LIST[@]} -gt 0 ]] || return 0
+  local now_epoch
+  if [[ -n "${OVERWATCH_NOW_EPOCH:-}" ]]; then
+    now_epoch=$((10#${OVERWATCH_NOW_EPOCH}))
+  else
+    now_epoch="$(date -u +%s)"
+  fi
+  local multi=false prefix="" pf pcanon req_id req_to req_age req_type uh safe_id safe_to scan_out
+  (( ${#PEER_LIST[@]} > 1 )) && multi=true
+  for pf in "${PEER_LIST[@]}"; do
+    [[ -f "$pf" && -s "$pf" ]] || continue
+    [[ "$multi" == true ]] && prefix="[${pf}] "
+    pcanon="$(canon_path "$pf")"
+    scan_out="$(unacked_scan "$pf" "$now_epoch" "$QA_REQ_TIMEOUT")"
+    [[ -n "$scan_out" ]] || continue
+    while IFS= read -r req_id && IFS= read -r req_to && IFS= read -r req_age && IFS= read -r req_type; do
+      uh="$(printf '%s|%s' "$pcanon" "$req_id" | content_hash)"
+      if seen_has "$S_SEEN_UNACKED" "$uh"; then continue; fi
+      seen_add S_SEEN_UNACKED "$uh"
+      safe_id="$req_id"
+      safe_to="$req_to"
+      if has_secret "$safe_id"; then safe_id="<redacted id: possible secret>"; fi
+      if has_secret "$safe_to"; then safe_to="<redacted: possible secret>"; fi
+      if has_secret "${safe_id} ${safe_to}"; then
+        printf 'UNACKED: %s<redacted: possible secret> age=%sm (%s)\n' "$prefix" "$req_age" "$req_type"
+      else
+        printf 'UNACKED: %s%s to=%s age=%sm (%s)\n' "$prefix" "$safe_id" "$safe_to" "$req_age" "$req_type"
+      fi
+    done <<< "$scan_out"
+  done
 }
 
 run_pass() {
@@ -765,6 +1172,7 @@ run_pass() {
   load_allowlist
   check_bus
   check_peer_comms
+  check_unacked_requests
   run_checks
   check_lease
   write_state

@@ -53,7 +53,7 @@ build/
 
 # Agent Overwatch runtime files
 !.overwatch/secret-allowlist
-.overwatch/watch.state
+.overwatch/*.state
 
 # Local agent coordination bus (never tracked; HANDOFF.md is the tracked handoff)
 AGENT_BUS.md

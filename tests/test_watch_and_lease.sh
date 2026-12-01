@@ -502,7 +502,7 @@ check "re-run does not duplicate .gitignore line" test "$(grep -c '^AGENT_BUS.md
 mkdir -p "$I/pre"; printf '*.png' > "$I/pre/.gitignore"
 bash "$INIT" "$I/pre" >/dev/null 2>&1
 check "existing .gitignore kept and extended" \
-  test "$(cat "$I/pre/.gitignore")" = "$(printf '*.png\nAGENT_BUS.md\nstatus/peer_comms.jsonl\nstatus/peer_comms.jsonl.*\nstatus/.peer_comms.jsonl.*\nstatus/evidence/')"
+  test "$(cat "$I/pre/.gitignore")" = "$(printf '*.png\nAGENT_BUS.md\nstatus/peer_comms.jsonl\nstatus/peer_comms.jsonl.*\nstatus/.peer_comms.jsonl.*\nstatus/evidence/\n.overwatch/*.state')"
 check "existing .gitignore keeps its first line" grep -qx '\*.png' "$I/pre/.gitignore"
 mkdir -p "$I/nobus"
 bash "$INIT" "$I/nobus" --no-bus >/dev/null 2>&1
@@ -554,6 +554,128 @@ check "SUBDIR_HANDOFF template links are placeholders only" only_placeholder_lin
 check "generated root HANDOFF links resolve" links_resolve "$I/root/HANDOFF.md"
 check "generated subdir HANDOFF links resolve" links_resolve "$I/root/svc/HANDOFF.md"
 check "generated subdir HANDOFF links to the parent" grep -qF '[Root HANDOFF.md](../HANDOFF.md)' "$I/root/svc/HANDOFF.md"
+
+# -------------------------------------- multi --bus and multi --peer-comms
+MB="$TMP/multibus"; mkdir -p "$MB"
+B1="$MB/bus1.md"; B2="$MB/bus2.md"
+P1="$MB/pc1.jsonl"; P2="$MB/pc2.jsonl"
+MSTATE="$MB/multi.state"
+printf '### [2026-12-01 10:00:00 UTC] dev-1 -> qa-1 | RESULT b1-first\n' > "$B1"
+printf '### [2026-12-01 10:01:00 UTC] dev-2 -> qa-2 | RESULT b2-first\n- token %s\n' "$FAKE_GH" > "$B2"
+printf '{"ts":"2026-12-01T10:00:00Z","id":"p1-1","from":"d1","model":"","to":["q1"],"type":"STATUS","ref":"","summary":"pc1-one","evidence_ref":""}\n' > "$P1"
+printf '{"ts":"2026-12-01T10:01:00Z","id":"p2-1","from":"d2","model":"","to":["q2"],"type":"STATUS","ref":"","summary":"pc2-one","evidence_ref":""}\n' > "$P2"
+
+out="$(bash "$WATCH" --once --state "$MSTATE" --allowlist /dev/null --bus "$B1" --bus "$B2" --peer-comms "$P1" --peer-comms "$P2")"
+check "multi-bus prefixes bus1 BUS line" contains "$out" "BUS: [$B1] [2026-12-01 10:00:00 UTC] dev-1 -> qa-1 | RESULT b1-first"
+check "multi-bus prefixes bus2 BUS line" contains "$out" "BUS: [$B2] [2026-12-01 10:01:00 UTC] dev-2 -> qa-2 | RESULT b2-first"
+check "multi-bus prefixes bus2 SECRET line" contains "$out" "SECRET? [$B2] $B2:2 GitHub Classic PAT"
+check "multi-peer prefixes pc1 PEER line" contains "$out" "PEER: [$P1] p1-1 d1 -> q1 | STATUS pc1-one"
+check "multi-peer prefixes pc2 PEER line" contains "$out" "PEER: [$P2] p2-1 d2 -> q2 | STATUS pc2-one"
+
+out="$(bash "$WATCH" --once --state "$MSTATE" --allowlist /dev/null --bus "$B1" --bus "$B2" --peer-comms "$P1" --peer-comms "$P2")"
+check "multi-bus/peer second pass emits nothing when unchanged" test -z "$out"
+
+printf '### [2026-12-01 10:05:00 UTC] dev-2 -> qa-2 | RESULT b2-second\n' >> "$B2"
+printf '{"ts":"2026-12-01T10:05:00Z","id":"p2-2","from":"d2","model":"","to":["q2"],"type":"ACK","ref":"","summary":"pc2-two","evidence_ref":""}\n' >> "$P2"
+out="$(bash "$WATCH" --once --state "$MSTATE" --allowlist /dev/null --bus "$B1" --bus "$B2" --peer-comms "$P1" --peer-comms "$P2")"
+check "multi-bus third pass emits new bus2 entry" contains "$out" "BUS: [$B2] [2026-12-01 10:05:00 UTC] dev-2 -> qa-2 | RESULT b2-second"
+check "multi-peer third pass emits new pc2 entry" contains "$out" "PEER: [$P2] p2-2 d2 -> q2 | ACK pc2-two"
+check "multi-bus third pass does not repeat old entries" not_contains "$out" "b1-first"
+
+err="$(bash "$WATCH" --once --state "$B2" --bus "$B1" --bus "$B2" 2>&1)"; rc=$?
+check "watch refuses --state == second --bus (exit 2)" test "$rc" -eq 2
+check "state==second bus refusal mentions --bus" contains "$err" "same path as --bus"
+
+err="$(bash "$WATCH" --once --state "$P2" --bus "$B1" --peer-comms "$P1" --peer-comms "$P2" 2>&1)"; rc=$?
+check "watch refuses --state == second --peer-comms (exit 2)" test "$rc" -eq 2
+check "state==second peer-comms refusal mentions --peer-comms" contains "$err" "same path as --peer-comms"
+
+# ------------------------------------------------ --qa-req-timeout watchdog
+# Base timestamp 2026-12-01T12:00:00Z = 1796126400
+WD="$TMP/watchdog"; mkdir -p "$WD"
+WDB="$WD/bus.md"; printf '# bus\n' > "$WDB"
+WDP="$WD/pc.jsonl"
+WDS="$WD/watch.state"
+
+# Validation check
+err="$(bash "$WATCH" --once --state "$WDS" --bus "$WDB" --qa-req-timeout 0 2>&1)"; rc=$?
+check "--qa-req-timeout 0 rejected (exit 2)" test "$rc" -eq 2
+
+# 1. --since-now + --qa-req-timeout workflow:
+# Send QA_REQ at 12:00:00Z, run --since-now at +5m (1796126700) -> silent,
+# then run at +15m (1796127300) -> emits UNACKED once, then silent at +20m (1796127600).
+cat > "$WDP" <<'EOF'
+{"ts":"2026-12-01T12:00:00Z","id":"msg-req1","from":"dev-1","model":"","to":["qa-1"],"type":"QA_REQ","ref":"","summary":"review pr1","evidence_ref":""}
+EOF
+out="$(OVERWATCH_NOW_EPOCH=1796126700 bash "$WATCH" --once --since-now --state "$WDS" --allowlist /dev/null --bus "$WDB" --peer-comms "$WDP" --qa-req-timeout 15)"
+check "watchdog --since-now at +5m skips PEER and emits no UNACKED" test -z "$out"
+
+out="$(OVERWATCH_NOW_EPOCH=1796127300 bash "$WATCH" --once --state "$WDS" --allowlist /dev/null --bus "$WDB" --peer-comms "$WDP" --qa-req-timeout 15)"
+check "watchdog emits UNACKED at +15m" contains "$out" "UNACKED: msg-req1 to=qa-1 age=15m (QA_REQ)"
+check "watchdog does not re-emit PEER for --since-now initialized msg" not_contains "$out" "PEER: msg-req1"
+
+out="$(OVERWATCH_NOW_EPOCH=1796127600 bash "$WATCH" --once --state "$WDS" --allowlist /dev/null --bus "$WDB" --peer-comms "$WDP" --qa-req-timeout 15)"
+check "watchdog does not repeat already-emitted UNACKED" test -z "$out"
+
+# 2. Answered cases & ordering & secret redaction:
+# - pc_before: ACK appears BEFORE QA_REQ -> still UNACKED!
+# - pc2:
+#   - req-recip: answered by ACK from recipient in 'to' -> NOT UNACKED
+#   - req-qa-from: QA_REQ to 'claude-peer' with matching ref, answered by QA_VERDICT from 'claude-qa-peer' -> NOT UNACKED
+#   - req-brief-id: BRIEF to 'dev-1', answered by STATUS from 'helper' mentioning 'msg-brief-id' -> NOT UNACKED
+#   - req-qa-unrelated: QA_REQ followed by unrelated QA_VERDICT from 'other-qa-bot' with different ref and no id -> STILL UNACKED
+#   - req-sec: unacked QA_REQ with secret-bearing 'to' -> redacted in UNACKED
+WDP_BEF="$WD/pc_before.jsonl"
+cat > "$WDP_BEF" <<'EOF'
+{"ts":"2026-12-01T11:00:00Z","id":"ack-early","from":"qa-1","model":"","to":["dev-1"],"type":"ACK","ref":"","summary":"too early","evidence_ref":""}
+{"ts":"2026-12-01T11:10:00Z","id":"msg-ack-before","from":"dev-1","model":"","to":["qa-1"],"type":"QA_REQ","ref":"","summary":"needs later ack","evidence_ref":""}
+EOF
+
+WDP2="$WD/pc2.jsonl"
+cat > "$WDP2" <<EOF
+{"ts":"2026-12-01T11:10:00Z","id":"msg-recip","from":"dev-1","model":"","to":["qa-1","coord"],"type":"QA_REQ","ref":"","summary":"recip test","evidence_ref":""}
+{"ts":"2026-12-01T11:11:00Z","id":"ack-recip","from":"coord","model":"","to":["dev-1"],"type":"ACK","ref":"","summary":"on it","evidence_ref":""}
+{"ts":"2026-12-01T11:12:00Z","id":"msg-qa-from","from":"dev-1","model":"","to":["claude-peer"],"type":"QA_REQ","ref":"feat/alias@1111aaaa","summary":"qa-named reply","evidence_ref":""}
+{"ts":"2026-12-01T11:13:00Z","id":"verdict-qa","from":"claude-qa-peer","model":"","to":["dev-1"],"type":"QA_VERDICT","ref":"feat/alias@1111aaaa","summary":"approve","evidence_ref":""}
+{"ts":"2026-12-01T11:14:00Z","id":"msg-brief-id","from":"coord","model":"","to":["dev-1"],"type":"BRIEF","ref":"","summary":"do task","evidence_ref":""}
+{"ts":"2026-12-01T11:15:00Z","id":"stat-id","from":"helper","model":"","to":["coord"],"type":"STATUS","ref":"","summary":"working on msg-brief-id now","evidence_ref":""}
+{"ts":"2026-12-01T11:16:00Z","id":"msg-qa-unrelated","from":"dev-1","model":"","to":["qa-target"],"type":"QA_REQ","ref":"feat/mine@1234abcd","summary":"needs specific qa","evidence_ref":""}
+{"ts":"2026-12-01T11:20:00Z","id":"msg-sec","from":"dev-1","model":"","to":["${FAKE_GH}"],"type":"QA_REQ","ref":"","summary":"secret to","evidence_ref":""}
+{"ts":"2026-12-01T11:21:00Z","id":"verdict-other-qa","from":"other-qa-bot","model":"","to":["dev-2"],"type":"QA_VERDICT","ref":"feat/other@deadbeef","summary":"approve unrelated pr","evidence_ref":""}
+{"ts":"2026-12-01T11:22:00Z","id":"msg-self-ping","from":"dev-1","model":"","to":["qa-target"],"type":"QA_REQ","ref":"","summary":"needs reply","evidence_ref":""}
+{"ts":"2026-12-01T11:23:00Z","id":"ping-self","from":"dev-1","model":"","to":["qa-target"],"type":"STATUS","ref":"","summary":"still waiting on msg-self-ping","evidence_ref":""}
+EOF
+
+NOPY_W="$TMP/nopy-watch"; mkdir -p "$NOPY_W"
+IFS=: read -r -a _wpdirs <<< "$PATH"
+for d in "${_wpdirs[@]}"; do
+  [[ -d "$d" ]] || continue
+  for f in "$d"/*; do
+    b="${f##*/}"
+    [[ "$b" == python3* || -e "$NOPY_W/$b" || ! -x "$f" ]] && continue
+    ln -s "$f" "$NOPY_W/$b" 2>/dev/null
+  done
+done
+
+run_unacked_checks() { # $1 = label, $2 = PATH, $3 = state file
+  local lbl="$1" p="$2" sf="$3" uout ubef
+  ubef="$(OVERWATCH_NOW_EPOCH=1796126400 PATH="$p" bash "$WATCH" --once --since-now --state "${sf}_bef" --allowlist /dev/null --bus "$WDB" --peer-comms "$WDP_BEF" --qa-req-timeout 15)"
+  check "$lbl: prior ACK before QA_REQ does not satisfy it" contains "$ubef" "UNACKED: msg-ack-before to=qa-1 age=50m (QA_REQ)"
+  uout="$(OVERWATCH_NOW_EPOCH=1796126400 PATH="$p" bash "$WATCH" --once --since-now --state "$sf" --allowlist /dev/null --bus "$WDB" --peer-comms "$WDP2" --qa-req-timeout 15)"
+  check "$lbl: recipient ACK suppresses UNACKED" not_contains "$uout" "msg-recip"
+  check "$lbl: qa-named responder with matching ref suppresses UNACKED" not_contains "$uout" "msg-qa-from"
+  check "$lbl: STATUS mentioning BRIEF id suppresses UNACKED" not_contains "$uout" "msg-brief-id"
+  check "$lbl: unrelated qa-named QA_VERDICT with different ref does NOT suppress UNACKED" contains "$uout" "UNACKED: msg-qa-unrelated to=qa-target age=44m (QA_REQ)"
+  check "$lbl: requester follow-up STATUS citing id does NOT suppress UNACKED" contains "$uout" "UNACKED: msg-self-ping to=qa-target age=38m (QA_REQ)"
+  check "$lbl: UNACKED redacts secret in recipient" contains "$uout" "UNACKED: msg-sec to=<redacted: possible secret> age=40m (QA_REQ)"
+  check "$lbl: UNACKED never leaks secret value" not_contains "$uout" "$FAKE_GH"
+}
+run_unacked_checks "python3" "$PATH" "$WD/ws_py"
+run_unacked_checks "awk-fallback" "$NOPY_W" "$WD/ws_awk"
+
+# 3. Multi-peer-comms UNACKED prefix
+u_multi="$(OVERWATCH_NOW_EPOCH=1796126400 bash "$WATCH" --once --since-now --state "$WD/ws_multi" --allowlist /dev/null --bus "$WDB" --peer-comms "$WDP" --peer-comms "$WDP_BEF" --qa-req-timeout 15)"
+check "multi-peer UNACKED carries [<path>] prefix" contains "$u_multi" "UNACKED: [$WDP_BEF] msg-ack-before to=qa-1 age=50m (QA_REQ)"
 
 echo
 echo "passed: $PASS  failed: $FAIL"
