@@ -13,9 +13,10 @@ set -euo pipefail
 #   send    Append one message line (atomic; flock or O_EXCL lockfile fallback).
 #   read    Print matching lines (filters by --since/--to/--type/--tail).
 #   rotate  Atomically keep only the last --keep records.
+#   peers   Summarize each peer's latest activity and liveness state.
 #
 # Default file: <repo toplevel>/status/peer_comms.jsonl (0600; status/ made 0700
-# if absent). --tmp uses /tmp/agent-overwatch/<uid>-<hash>/peer_comms.jsonl with
+# if absent). --tmp uses $PEER_MSG_TMP_ROOT/<uid>-<hash>/peer_comms.jsonl with
 # strict ownership/symlink/permission checks. --file PATH overrides explicitly.
 #
 # Exit codes: 0 ok, 1 usage / IO / lock timeout, 2 refused (bad type, embedded
@@ -40,6 +41,11 @@ FILTER_TO=""
 FILTER_TYPE=""
 COMPACT=false
 KEEP=200
+STALE=10
+OFFLINE=""
+if [[ -z "${PEER_MSG_TMP_ROOT+x}" ]]; then
+  PEER_MSG_TMP_ROOT="/tmp/agent-overwatch"
+fi
 
 show_help() {
   cat <<'EOF'
@@ -52,12 +58,14 @@ Usage:
   peer_msg.sh read   [--file PATH | --tmp] [--repo DIR] [--since ID]
                      [--tail N] [--to ROLE] [--type TYPE] [--compact]
   peer_msg.sh rotate [--file PATH | --tmp] [--repo DIR] [--keep N]
+  peer_msg.sh peers  [--file PATH | --tmp] [--repo DIR]
+                     [--stale MIN] [--offline MIN]
 
 Types: BRIEF CLAIM STATUS RESULT QA_REQ QA_VERDICT ACK HANDOFF HOLD VETO REDIRECT
 
 File selection (same for every subcommand):
   (default)     <repo toplevel>/status/peer_comms.jsonl (status/ 0700, file 0600)
-  --tmp         /tmp/agent-overwatch/<uid>-<hash>/peer_comms.jsonl (strict perms;
+  --tmp         $PEER_MSG_TMP_ROOT/<uid>-<hash>/peer_comms.jsonl (strict perms;
                 refuses symlinks, wrong owner, or group/world access)
   --file PATH   explicit path (0600; refuses a symlink)
   --repo DIR    git repo used to resolve the default/--tmp path (default: .)
@@ -67,7 +75,8 @@ send emits one compact JSON object:
    "type":"...","ref":"...","summary":"...","evidence_ref":"..."}
 
 Environment: PEER_MSG_LOCK_WAIT (default 30s), PEER_MSG_LOCK_STALE (60s),
-PEER_MSG_NO_FLOCK=1 (force the O_EXCL lockfile fallback).
+PEER_MSG_NO_FLOCK=1 (force the O_EXCL lockfile fallback),
+PEER_MSG_TMP_ROOT (default /tmp/agent-overwatch), PEER_MSG_NOW_EPOCH (epoch override).
 
 Exit codes: 0 ok, 1 usage / IO / lock timeout, 2 refused (bad type, embedded
 newline, or secret pattern — value never printed).
@@ -76,6 +85,7 @@ EOF
 
 die() { echo "[ERROR] $*" >&2; exit 1; }
 refuse() { echo "[REFUSED] $*" >&2; exit 2; }
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 need_arg() {
   local opt="$1"; shift
@@ -87,8 +97,8 @@ need_arg() {
 [[ $# -ge 1 ]] || { show_help; exit 1; }
 case "$1" in
   -h|--help) show_help; exit 0 ;;
-  send|read|rotate) ACTION="$1"; shift ;;
-  *) die "Unknown subcommand: $1 (expected send|read|rotate). Run '$0 --help'." ;;
+  send|read|rotate|peers) ACTION="$1"; shift ;;
+  *) die "Unknown subcommand: $1 (expected send|read|rotate|peers). Run '$0 --help'." ;;
 esac
 
 while [[ $# -gt 0 ]]; do
@@ -110,6 +120,8 @@ while [[ $# -gt 0 ]]; do
     --type-filter) need_arg "$@"; FILTER_TYPE="$2"; shift 2 ;;
     --compact)  COMPACT=true; shift ;;
     --keep)     need_arg "$@"; KEEP="$2"; shift 2 ;;
+    --stale)    need_arg "$@"; STALE="$2"; shift 2 ;;
+    --offline)  need_arg "$@"; OFFLINE="$2"; shift 2 ;;
     *) die "Unknown argument: $1. Run '$0 --help' for usage." ;;
   esac
 done
@@ -138,16 +150,23 @@ SECRET_REGEXES=(
 PW_REGEX='(PASSWORD|PASSWD|SECRET_KEY|API_SECRET)[[:space:]]*[:=][[:space:]]*["'\''][^"'\'' ]{8,}["'\'']'
 PW_PLACEHOLDER='(\{\{|\}\}|<.*>|TODO|CHANGEME|example|placeholder|dummy|sample|your_|default|none|null|false|true)'
 
-secret_in() { # $1 = field label, $2 = value. refuse (exit 2) on a hit.
-  local label="$1" val="$2" re
+has_secret() { # $1 = value -> 0 if a secret pattern matches
+  local val="$1" re
   for re in "${SECRET_REGEXES[@]}"; do
     if printf '%s\n' "$val" | grep -qE -e "$re" 2>/dev/null; then
-      refuse "Secret pattern detected in ${label}; nothing written. Reference a variable name or path instead."
+      return 0
     fi
   done
   if printf '%s\n' "$val" | grep -qE -e "$PW_REGEX" 2>/dev/null \
      && ! printf '%s\n' "$val" | grep -qiE -e "$PW_PLACEHOLDER" 2>/dev/null; then
-    refuse "Secret pattern detected in ${label}; nothing written. Reference a variable name or path instead."
+    return 0
+  fi
+  return 1
+}
+
+secret_in() { # $1 = field label, $2 = value. refuse (exit 2) on a hit.
+  if has_secret "$2"; then
+    refuse "Secret pattern detected in ${1}; nothing written. Reference a variable name or path instead."
   fi
 }
 
@@ -155,6 +174,14 @@ no_newline() { # $1 = label, $2 = value
   if [[ "$2" == *$'\n'* || "$2" == *$'\r'* ]]; then
     refuse "${1} must be a single line (embedded newline rejected)"
   fi
+}
+
+validate_tmp_root() {
+  [[ -n "$PEER_MSG_TMP_ROOT" ]] || refuse "PEER_MSG_TMP_ROOT must not be empty"
+  no_newline "PEER_MSG_TMP_ROOT" "$PEER_MSG_TMP_ROOT"
+  while [[ "$PEER_MSG_TMP_ROOT" != "/" && "$PEER_MSG_TMP_ROOT" == */ ]]; do
+    PEER_MSG_TMP_ROOT="${PEER_MSG_TMP_ROOT%/}"
+  done
 }
 
 # -----------------------------------------------------------------------------
@@ -231,11 +258,12 @@ resolve_file() {
     return 0
   fi
   if [[ "$USE_TMP" == true ]]; then
-    local uid base dir
+    validate_tmp_root
+    local uid base
     uid="$(id -u 2>/dev/null || echo 0)"
     local abs
     abs="$(cd "$REPO_DIR" 2>/dev/null && pwd || printf '%s' "$REPO_DIR")"
-    base="/tmp/agent-overwatch/${uid}-$(repo_hash "$abs")"
+    base="${PEER_MSG_TMP_ROOT}/${uid}-$(repo_hash "$abs")"
     FILE="$base/peer_comms.jsonl"
     return 0
   fi
@@ -251,11 +279,12 @@ ensure_file_for_write() {
   local dir
   dir="$(dirname "$FILE")"
   if [[ "$USE_TMP" == true ]]; then
-    # Create /tmp/agent-overwatch and the per-repo dir as 0700, checking each hop.
-    local parent="/tmp/agent-overwatch"
+    validate_tmp_root
+    # Create $PEER_MSG_TMP_ROOT and the per-repo dir as 0700, checking each hop.
+    local parent="$PEER_MSG_TMP_ROOT"
     [[ ! -L "$parent" ]] || refuse "Refusing: $parent is a symlink"
     if [[ ! -e "$parent" ]]; then
-      mkdir -m 700 -- "$parent" 2>/dev/null || mkdir -- "$parent" || die "cannot create $parent"
+      mkdir -m 700 -- "$parent" 2>/dev/null || mkdir -p -- "$parent" || die "cannot create $parent"
       chmod 700 -- "$parent" 2>/dev/null || true
     fi
     assert_safe_node "$parent"
@@ -284,13 +313,14 @@ ensure_file_for_write() {
   [[ -w "$FILE" ]] || die "file is not writable: $FILE"
 }
 
-# For read/rotate the file may legitimately not exist yet, but any existing
+# For read/rotate/peers the file may legitimately not exist yet, but any existing
 # node (or dangling symlink) along the path must pass safety checks.
 ensure_file_for_read() {
   local dir
   dir="$(dirname "$FILE")"
   if [[ "$USE_TMP" == true ]]; then
-    local parent="/tmp/agent-overwatch"
+    validate_tmp_root
+    local parent="$PEER_MSG_TMP_ROOT"
     if [[ -L "$parent" || -e "$parent" ]]; then
       assert_safe_node "$parent"
     fi
@@ -456,6 +486,23 @@ do_send() {
     to_json+="\"$(json_escape "$item")\""
   done
   [[ -n "$to_json" ]] || die "--to must contain at least one recipient"
+
+  if [[ "$MTYPE" == "QA_REQ" ]]; then
+    local has_qa=false lower_item
+    for item in ${to_items[@]+"${to_items[@]}"}; do
+      item="${item#"${item%%[![:space:]]*}"}"
+      item="${item%"${item##*[![:space:]]}"}"
+      [[ -n "$item" ]] || continue
+      lower_item="$(lower "$item")"
+      if [[ "$lower_item" == *qa* ]]; then
+        has_qa=true
+        break
+      fi
+    done
+    if [[ "$has_qa" == false ]]; then
+      echo "[WARN] QA_REQ addressed to '${TO}' (no recipient contains 'qa'); bus_append.sh requires 'qa' in --from for verdicts — prefer addressing a qa-named peer (e.g. claude-qa-peer)." >&2
+    fi
+  fi
 
   local ts id
   ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -625,6 +672,37 @@ function parse_obj(s,   len, p, c, k, v) {
   }
   return 0
 }
+function clean_str(v) {
+  gsub(/[\r\n]/, " ", v)
+  return v
+}
+function is_leap(y) {
+  return (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0))
+}
+function days_from_civil(y, m, d,   era, yoe, doy, doe) {
+  if (m <= 2) y -= 1
+  era = (y >= 0) ? int(y / 400) : int((y - 399) / 400)
+  yoe = y - era * 400
+  doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
+  doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+}
+function iso_to_epoch(ts,   y, m, d, hh, mm, ss, md) {
+  if (ts !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9](Z| UTC)?$/) return -1
+  y = substr(ts, 1, 4) + 0
+  m = substr(ts, 6, 2) + 0
+  d = substr(ts, 9, 2) + 0
+  hh = substr(ts, 12, 2) + 0
+  mm = substr(ts, 15, 2) + 0
+  ss = substr(ts, 18, 2) + 0
+  if (m < 1 || m > 12 || d < 1 || hh > 23 || mm > 59 || ss > 60) return -1
+  if (m == 2) md = is_leap(y) ? 29 : 28
+  else if (m == 4 || m == 6 || m == 9 || m == 11) md = 30
+  else md = 31
+  if (d > md) return -1
+  if (ss == 60) ss = 59
+  return days_from_civil(y, m, d) * 86400 + hh * 3600 + mm * 60 + ss
+}
 BEGIN {
   mode = ENVIRON["AO_MODE"]
   since = ENVIRON["AO_SINCE"]
@@ -632,6 +710,9 @@ BEGIN {
   fto = ENVIRON["AO_FILTER_TO"]
   tail_n = ENVIRON["AO_TAIL_N"]
   compact = ENVIRON["AO_COMPACT"]
+  now_epoch = ENVIRON["AO_NOW_EPOCH"] + 0
+  stale_min = ENVIRON["AO_STALE"] + 0
+  offline_min = ENVIRON["AO_OFFLINE"] + 0
   since_seen = (since == "") ? 1 : 0
   m = 0
 }
@@ -642,6 +723,21 @@ BEGIN {
     k = ENVIRON["AO_KEY"]
     if (k in fields) printf "%s\n", fields[k]
     exit
+  }
+  if (mode == "peers") {
+    p_from = clean_str(fields["from"])
+    if (p_from == "") next
+    p_ts = clean_str(fields["ts"])
+    ep = iso_to_epoch(p_ts)
+    if (ep < 0) next
+    if (!(p_from in peer_ep) || ep >= peer_ep[p_from]) {
+      peer_ep[p_from] = ep
+      p_model = clean_str(fields["model"])
+      peer_model[p_from] = (p_model != "") ? p_model : "-"
+      peer_type[p_from] = clean_str(fields["type"])
+      peer_ts[p_from] = p_ts
+    }
+    next
   }
   if (!since_seen) {
     if (fields["id"] == since) since_seen = 1
@@ -667,6 +763,25 @@ BEGIN {
 }
 END {
   if (mode == "field") exit
+  if (mode == "peers") {
+    pn = 0
+    for (k in peer_ep) { pn++; pkeys[pn] = k }
+    for (i = 2; i <= pn; i++) {
+      kv = pkeys[i]; j = i - 1
+      while (j >= 1 && pkeys[j] > kv) { pkeys[j + 1] = pkeys[j]; j-- }
+      pkeys[j + 1] = kv
+    }
+    for (i = 1; i <= pn; i++) {
+      k = pkeys[i]
+      diff = now_epoch - peer_ep[k]
+      age_min = (diff <= 0) ? 0 : int(diff / 60)
+      if (age_min < stale_min) st = "online"
+      else if (age_min < offline_min) st = "stale"
+      else st = "offline"
+      printf "%s\n%s\n%s\n%d\n%s\n%s\n", k, peer_model[k], st, age_min, peer_type[k], peer_ts[k]
+    }
+    exit
+  }
   if (tail_n != "") {
     tn = tail_n + 0
     if (tn <= 0) exit
@@ -808,11 +923,134 @@ do_rotate() {
     rm -f -- "$tmp"; release_any_lock; die "failed to rotate $FILE"
   fi
   chmod 600 -- "$FILE" 2>/dev/null || true
+  if [[ "$USE_TMP" == true ]]; then assert_safe_node "$FILE"; fi
   release_any_lock
+}
+
+# -----------------------------------------------------------------------------
+# peers
+# -----------------------------------------------------------------------------
+do_peers() {
+  [[ "$STALE" =~ ^[0-9]+$ ]] || die "--stale must be a non-negative integer"
+  STALE=$((10#$STALE))
+  if [[ -z "$OFFLINE" ]]; then
+    OFFLINE=$((STALE * 3))
+  else
+    [[ "$OFFLINE" =~ ^[0-9]+$ ]] || die "--offline must be a non-negative integer"
+    OFFLINE=$((10#$OFFLINE))
+  fi
+
+  local now_epoch
+  if [[ -n "${PEER_MSG_NOW_EPOCH:-}" ]]; then
+    [[ "${PEER_MSG_NOW_EPOCH}" =~ ^[0-9]+$ ]] || die "PEER_MSG_NOW_EPOCH must be a non-negative integer"
+    now_epoch=$((10#${PEER_MSG_NOW_EPOCH}))
+  else
+    now_epoch="$(date -u +%s)"
+  fi
+
+  resolve_file
+  ensure_file_for_read
+  [[ -f "$FILE" && -s "$FILE" ]] || return 0
+
+  local raw_out
+  if command -v python3 >/dev/null 2>&1; then
+    raw_out="$(AO_NOW_EPOCH="$now_epoch" AO_STALE="$STALE" AO_OFFLINE="$OFFLINE" \
+      python3 -c '
+import json, os, re, sys
+from datetime import datetime, timezone
+
+now_epoch = int(os.environ["AO_NOW_EPOCH"])
+stale_min = int(os.environ["AO_STALE"])
+offline_min = int(os.environ["AO_OFFLINE"])
+TS_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:Z| UTC)?$")
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+def parse_ts(ts):
+    m = TS_RE.match(ts)
+    if not m:
+        return None
+    y, mo, d, hh, mm, ss = (int(x) for x in m.groups())
+    if ss == 60:
+        ss = 59
+    try:
+        dt = datetime(y, mo, d, hh, mm, ss, tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return int((dt - EPOCH).total_seconds())
+
+def clean(v):
+    return ("" if v is None else str(v)).replace("\r", " ").replace("\n", " ")
+
+peers = {}
+with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as fh:
+    for raw in fh:
+        line = raw.rstrip("\r\n")
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        p_from = clean(obj.get("from", ""))
+        if not p_from:
+            continue
+        p_ts = clean(obj.get("ts", ""))
+        ep = parse_ts(p_ts)
+        if ep is None:
+            continue
+        prev = peers.get(p_from)
+        if prev is None or ep >= prev["epoch"]:
+            p_model = clean(obj.get("model", "")) or "-"
+            p_type = clean(obj.get("type", ""))
+            peers[p_from] = {
+                "epoch": ep,
+                "model": p_model,
+                "type": p_type,
+                "ts": p_ts,
+            }
+
+for name in sorted(peers.keys()):
+    rec = peers[name]
+    age_min = (now_epoch - rec["epoch"]) // 60
+    if age_min < 0:
+        age_min = 0
+    if age_min < stale_min:
+        state = "online"
+    elif age_min < offline_min:
+        state = "stale"
+    else:
+        state = "offline"
+    sys.stdout.write("%s\n%s\n%s\n%d\n%s\n%s\n" % (
+        name, rec["model"], state, age_min, rec["type"], rec["ts"]
+    ))
+' "$FILE")"
+  else
+    raw_out="$(LC_ALL=C AO_MODE=peers AO_NOW_EPOCH="$now_epoch" AO_STALE="$STALE" AO_OFFLINE="$OFFLINE" \
+      awk "$PEER_JSON_AWK" "$FILE")"
+  fi
+
+  [[ -n "$raw_out" ]] || return 0
+
+  local p_from p_model p_state p_age p_type p_ts out_line
+  while IFS= read -r p_from && IFS= read -r p_model && IFS= read -r p_state \
+        && IFS= read -r p_age && IFS= read -r p_type && IFS= read -r p_ts; do
+    if has_secret "$p_from"; then p_from="<redacted>"; fi
+    if has_secret "$p_model"; then p_model="<redacted>"; fi
+    if has_secret "$p_type"; then p_type="<redacted>"; fi
+    if has_secret "$p_ts"; then p_ts="<redacted>"; fi
+    out_line="peer=${p_from} model=${p_model} state=${p_state} age=${p_age}m last_type=${p_type} last_ts=${p_ts}"
+    if has_secret "$out_line"; then
+      out_line="peer=<redacted> model=- state=${p_state} age=${p_age}m last_type=<redacted> last_ts=<redacted>"
+    fi
+    printf '%s\n' "$out_line"
+  done <<< "$raw_out"
 }
 
 case "$ACTION" in
   send)   do_send ;;
   read)   do_read ;;
   rotate) do_rotate ;;
+  peers)  do_peers ;;
 esac

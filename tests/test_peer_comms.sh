@@ -135,16 +135,28 @@ check "rotate --keep 0 empties the file (exit 0)" test "$rc" -eq 0 -a ! -s "$ROT
 
 # ----------------------------------------------------------- --tmp hardening
 RREPO="$TMP/repo"; mkdir -p "$RREPO"; ( cd "$RREPO" && git init -q )
-rm -rf /tmp/agent-overwatch 2>/dev/null || true
+TMPROOT="$TMP/tmp-root"
+export PEER_MSG_TMP_ROOT="$TMPROOT"
 bash "$PM" send --from dev --to qa --type STATUS --summary "via tmp" --tmp --repo "$RREPO" >/dev/null; rc=$?
 check "--tmp send exits 0" test "$rc" -eq 0
-TMPBASE="$(find /tmp/agent-overwatch -maxdepth 1 -mindepth 1 -type d 2>/dev/null | head -1)"
+TMPBASE="$(find "$TMPROOT" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | head -1)"
 check "--tmp created a per-repo dir" test -n "$TMPBASE"
-check "--tmp parent dir is 0700" test "$(stat -c '%a' /tmp/agent-overwatch 2>/dev/null || stat -f '%Lp' /tmp/agent-overwatch)" = "700"
+check "--tmp parent dir is 0700" test "$(stat -c '%a' "$TMPROOT" 2>/dev/null || stat -f '%Lp' "$TMPROOT")" = "700"
 check "--tmp per-repo dir is 0700" test "$(stat -c '%a' "$TMPBASE" 2>/dev/null || stat -f '%Lp' "$TMPBASE")" = "700"
 check "--tmp file is 0600" test "$(stat -c '%a' "$TMPBASE/peer_comms.jsonl" 2>/dev/null || stat -f '%Lp' "$TMPBASE/peer_comms.jsonl")" = "600"
 out="$(bash "$PM" read --tmp --repo "$RREPO" --compact)"
 check "--tmp read returns the sent message" contains "$out" "via tmp"
+
+# PEER_MSG_TMP_ROOT validation: empty, embedded newline, or symlinked root rejected (exit 2).
+err="$(PEER_MSG_TMP_ROOT="" bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "empty PEER_MSG_TMP_ROOT refused (exit 2)" test "$rc" -eq 2
+err="$(PEER_MSG_TMP_ROOT=$'/tmp/a\nb' bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "newline in PEER_MSG_TMP_ROOT refused (exit 2)" test "$rc" -eq 2
+mkdir -p "$TMP/real-tmproot"; chmod 700 "$TMP/real-tmproot"
+ln -s "$TMP/real-tmproot" "$TMP/sym-tmproot"
+err="$(PEER_MSG_TMP_ROOT="$TMP/sym-tmproot" bash "$PM" send --from d --to a --type STATUS --summary x --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "--tmp refuses symlinked PEER_MSG_TMP_ROOT (exit 2)" test "$rc" -eq 2
+rm -rf "$TMP/sym-tmproot" "$TMP/real-tmproot"
 
 # Symlinked --tmp file is refused.
 rm -f "$TMPBASE/peer_comms.jsonl"
@@ -167,7 +179,7 @@ check "default --repo send exits 0" test "$rc" -eq 0
 check "default status/ dir is 0700" test "$(stat -c '%a' "$DREPO/status" 2>/dev/null || stat -f '%Lp' "$DREPO/status")" = "700"
 check "default peer_comms.jsonl is 0600" test "$(stat -c '%a' "$DREPO/status/peer_comms.jsonl" 2>/dev/null || stat -f '%Lp' "$DREPO/status/peer_comms.jsonl")" = "600"
 
-# B2: read --tmp and rotate --tmp enforce symlink/mode checks on /tmp/agent-overwatch, per-repo dir, and file.
+# B2: read --tmp, rotate --tmp, and peers --tmp enforce symlink/mode checks on $PEER_MSG_TMP_ROOT, per-repo dir, and file.
 bash "$PM" send --from dev --to qa --type STATUS --summary "tmp target" --tmp --repo "$RREPO" >/dev/null
 ln -s /etc/passwd "$TMPBASE/peer_comms.jsonl.bak"
 rm -f "$TMPBASE/peer_comms.jsonl"
@@ -176,9 +188,11 @@ err="$(bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$?
 check "read --tmp refuses symlinked file (exit 2)" test "$rc" -eq 2
 err="$(bash "$PM" rotate --tmp --repo "$RREPO" --keep 1 2>&1)"; rc=$?
 check "rotate --tmp refuses symlinked file (exit 2)" test "$rc" -eq 2
+err="$(bash "$PM" peers --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "peers --tmp refuses symlinked file (exit 2)" test "$rc" -eq 2
 rm -f "$TMPBASE/peer_comms.jsonl" "$TMPBASE/peer_comms.jsonl.bak"
 
-# Wrong mode on file (0644) -> read --tmp & rotate --tmp refuse (exit 2).
+# Wrong mode on file (0644) -> read --tmp, rotate --tmp, peers --tmp refuse (exit 2).
 bash "$PM" send --from dev --to qa --type STATUS --summary "tmp mode" --tmp --repo "$RREPO" >/dev/null
 chmod 644 "$TMPBASE/peer_comms.jsonl"
 err="$(bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$?
@@ -186,6 +200,8 @@ check "read --tmp refuses group/world readable file (exit 2)" test "$rc" -eq 2
 check "read --tmp wrong-mode mentions group/world" contains "$err" "group/world"
 err="$(bash "$PM" rotate --tmp --repo "$RREPO" --keep 1 2>&1)"; rc=$?
 check "rotate --tmp refuses group/world readable file (exit 2)" test "$rc" -eq 2
+err="$(bash "$PM" peers --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "peers --tmp refuses group/world readable file (exit 2)" test "$rc" -eq 2
 chmod 600 "$TMPBASE/peer_comms.jsonl"
 
 # Wrong mode on per-repo dir (0755) -> read --tmp & rotate --tmp refuse (exit 2).
@@ -196,13 +212,15 @@ err="$(bash "$PM" rotate --tmp --repo "$RREPO" --keep 1 2>&1)"; rc=$?
 check "rotate --tmp refuses 0755 per-repo dir (exit 2)" test "$rc" -eq 2
 chmod 700 "$TMPBASE"
 
-# Wrong mode on /tmp/agent-overwatch (0755) -> read --tmp & rotate --tmp refuse (exit 2).
-chmod 755 /tmp/agent-overwatch
+# Wrong mode on $PEER_MSG_TMP_ROOT (0755) -> read --tmp, rotate --tmp, peers --tmp refuse (exit 2).
+chmod 755 "$TMPROOT"
 err="$(bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$?
-check "read --tmp refuses 0755 /tmp/agent-overwatch (exit 2)" test "$rc" -eq 2
+check "read --tmp refuses 0755 PEER_MSG_TMP_ROOT (exit 2)" test "$rc" -eq 2
 err="$(bash "$PM" rotate --tmp --repo "$RREPO" --keep 1 2>&1)"; rc=$?
-check "rotate --tmp refuses 0755 /tmp/agent-overwatch (exit 2)" test "$rc" -eq 2
-chmod 700 /tmp/agent-overwatch
+check "rotate --tmp refuses 0755 PEER_MSG_TMP_ROOT (exit 2)" test "$rc" -eq 2
+err="$(bash "$PM" peers --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "peers --tmp refuses 0755 PEER_MSG_TMP_ROOT (exit 2)" test "$rc" -eq 2
+chmod 700 "$TMPROOT"
 
 # Symlinked per-repo dir -> read --tmp & rotate --tmp refuse (exit 2).
 REAL_TMPBASE="$TMPBASE"
@@ -213,7 +231,7 @@ check "read --tmp refuses symlinked per-repo dir (exit 2)" test "$rc" -eq 2
 err="$(bash "$PM" rotate --tmp --repo "$RREPO" --keep 1 2>&1)"; rc=$?
 check "rotate --tmp refuses symlinked per-repo dir (exit 2)" test "$rc" -eq 2
 rm -f "$REAL_TMPBASE"
-rm -rf "${REAL_TMPBASE}.real" /tmp/agent-overwatch
+rm -rf "${REAL_TMPBASE}.real" "$TMPROOT"
 
 # rotate --file refuses symlinked parent dir.
 mkdir -p "$TMP/realdir"
@@ -395,6 +413,71 @@ check "watch never prints secret-bearing peer id" not_contains "$out" "$FAKE_GH"
 err="$(bash "$WATCH" --once --state "$WPC" --bus "$WB" --peer-comms "$WPC" 2>&1)"; rc=$?
 check "watch refuses --state == --peer-comms (exit 2)" test "$rc" -eq 2
 check "state==peer-comms refusal is explained" contains "$err" "same path as --peer-comms"
+
+# ---------------------------------------------------------------------- peers
+out="$(bash "$PM" peers --file "$EMPTY")"; rc=$?
+check "peers on empty file exits 0, prints nothing" test "$rc" -eq 0 -a -z "$out"
+out="$(bash "$PM" peers --file "$TMP/no-such-peers.jsonl")"; rc=$?
+check "peers on missing file exits 0, prints nothing" test "$rc" -eq 0 -a -z "$out"
+
+PF="$TMP/peers.jsonl"
+# Base now_epoch = 1796126400 (2026-12-01T12:00:00Z)
+cat > "$PF" <<EOF
+{"ts":"2026-12-01T11:15:00Z","id":"m1","from":"alpha","model":"old-model","to":["all"],"type":"BRIEF","ref":"","summary":"old","evidence_ref":""}
+{"ts":"2026-12-01T11:55:00Z","id":"m2","from":"alpha","model":"claude-opus","to":["all"],"type":"STATUS","ref":"","summary":"newer","evidence_ref":""}
+{"ts":"2026-12-01T11:55:00Z","id":"m3","from":"alpha","model":"claude-opus","to":["all"],"type":"RESULT","ref":"","summary":"tie-break","evidence_ref":""}
+{"ts":"2026-12-01T11:20:00Z","id":"m4","from":"alpha","model":"stale-old","to":["all"],"type":"HOLD","ref":"","summary":"out-of-order-older","evidence_ref":""}
+{"ts":"2026-12-01T11:50:00Z","id":"m5","from":"beta","model":"","to":["all"],"type":"ACK","ref":"","summary":"at-stale-boundary","evidence_ref":""}
+{"ts":"2026-12-01T11:30:00Z","id":"m6","from":"gamma","model":"gpt-5","to":["all"],"type":"CLAIM","ref":"","summary":"at-offline-boundary","evidence_ref":""}
+{"ts":"2026-12-01T12:02:00Z","id":"m7","from":"delta","model":"gemini-pro","to":["all"],"type":"STATUS","ref":"","summary":"future-skew","evidence_ref":""}
+{"ts":"2026-12-01T11:59:00Z","id":"m8","from":"zeta-sec","model":"${FAKE_GH}","to":["all"],"type":"STATUS","ref":"","summary":"sec-model","evidence_ref":""}
+EOF
+
+run_peers_suite() { # $1 = label, $2 = PATH
+  local lbl="$1" p="$2" out
+  out="$(PEER_MSG_NOW_EPOCH=1796126400 PATH="$p" bash "$PM" peers --file "$PF" --stale 10 --offline 30)"; rc=$?
+  check "$lbl: peers exits 0" test "$rc" -eq 0
+  check "$lbl: alpha latest timestamp + tie-break is online 5m RESULT" \
+    contains "$out" "peer=alpha model=claude-opus state=online age=5m last_type=RESULT last_ts=2026-12-01T11:55:00Z"
+  check "$lbl: beta empty model renders '-' and stale at 10m" \
+    contains "$out" "peer=beta model=- state=stale age=10m last_type=ACK last_ts=2026-12-01T11:50:00Z"
+  check "$lbl: gamma is offline at 30m" \
+    contains "$out" "peer=gamma model=gpt-5 state=offline age=30m last_type=CLAIM last_ts=2026-12-01T11:30:00Z"
+  check "$lbl: delta future skew clamps age to 0m online" \
+    contains "$out" "peer=delta model=gemini-pro state=online age=0m last_type=STATUS last_ts=2026-12-01T12:02:00Z"
+  check "$lbl: secret-bearing model is redacted" \
+    contains "$out" "peer=zeta-sec model=<redacted> state=online age=1m last_type=STATUS last_ts=2026-12-01T11:59:00Z"
+  check "$lbl: secret value never printed by peers" not_contains "$out" "$FAKE_GH"
+  local sorted_names
+  sorted_names="$(printf '%s\n' "$out" | sed -E 's/^peer=([^ ]+) .*/\1/' | tr '\n' ',')"
+  check "$lbl: peers output sorted alphabetically" test "$sorted_names" = "alpha,beta,delta,gamma,zeta-sec,"
+}
+run_peers_suite "python3" "$PATH"
+run_peers_suite "awk-fallback" "$NOPY"
+
+p_py="$(PEER_MSG_NOW_EPOCH=1796126400 bash "$PM" peers --file "$PF" --stale 10 --offline 30)"
+p_awk="$(PEER_MSG_NOW_EPOCH=1796126400 PATH="$NOPY" bash "$PM" peers --file "$PF" --stale 10 --offline 30)"
+check "peers output identical between python3 and awk-fallback" test "$p_py" = "$p_awk"
+
+# Invalid --stale / --offline rejected
+err="$(bash "$PM" peers --file "$PF" --stale -1 2>&1)"; rc=$?
+check "peers rejects negative --stale (exit 1)" test "$rc" -eq 1
+err="$(bash "$PM" peers --file "$PF" --offline abc 2>&1)"; rc=$?
+check "peers rejects non-integer --offline (exit 1)" test "$rc" -eq 1
+
+# ------------------------------------------------------ QA_REQ identity guard
+QAF="$TMP/qaguard.jsonl"
+err="$(bash "$PM" send --from dev-1 --to claude-peer --type QA_REQ --summary "please check" --file "$QAF" 2>&1 >/dev/null)"; rc=$?
+check "QA_REQ to non-qa recipient still exits 0" test "$rc" -eq 0
+check "QA_REQ to non-qa recipient warns on stderr" contains "$err" "no recipient contains 'qa'"
+check "QA_REQ to non-qa recipient still writes message" test "$(grep -c '^{' "$QAF")" -eq 1
+
+err="$(bash "$PM" send --from dev-1 --to claude-qa-peer --type QA_REQ --summary "please check" --file "$QAF" 2>&1 >/dev/null)"; rc=$?
+check "QA_REQ to claude-qa-peer exits 0" test "$rc" -eq 0
+check "QA_REQ to claude-qa-peer emits zero warning" test -z "$err"
+
+err="$(bash "$PM" send --from dev-1 --to "coord,QA-Lead" --type QA_REQ --summary "case check" --file "$QAF" 2>&1 >/dev/null)"; rc=$?
+check "QA_REQ to mixed-case QA recipient emits zero warning" test -z "$err"
 
 echo
 echo "passed: $PASS  failed: $FAIL"
