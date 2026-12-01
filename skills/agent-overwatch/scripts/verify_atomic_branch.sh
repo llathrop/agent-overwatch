@@ -13,6 +13,9 @@ QA_FILE=""
 ALLOW_EXTERNAL_QA=false
 MAX_FILES=25
 ERRORS=0
+REQUIRE_CROSS_MODEL_QA=false
+AUTHOR_MODEL=""
+CHECK_HANDOFF=false
 
 show_help() {
   cat <<'EOF'
@@ -41,6 +44,15 @@ Options:
                         A HOLD or stale verdict for this branch in the ledger still FAILs.
   --allow-bus-only      Deprecated alias for --allow-external-qa
   --max-files N         Threshold for changed files warning on atomic scope (default: 25)
+  --require-cross-model-qa
+                        Fail if the QA reviewer's model equals the author's model
+                        (same family). Needs both models (from [model=...] headers,
+                        --author-model, a RESULT header, or the lease). If either
+                        model is unknown it WARNs and does not block.
+  --author-model MODEL  The author's model, for --require-cross-model-qa.
+  --check-handoff       Check HANDOFF.md mechanical caps (also runs automatically
+                        when HANDOFF.md is in the branch diff): FAIL if > 160 lines
+                        or any non-table line / table cell > 200 chars; WARN > 150.
   -h, --help            Show this help message and exit
 
 Exit Codes:
@@ -85,6 +97,19 @@ while [[ $# -gt 0 ]]; do
       ;;
     --allow-external-qa)
       ALLOW_EXTERNAL_QA=true
+      shift
+      ;;
+    --require-cross-model-qa)
+      REQUIRE_CROSS_MODEL_QA=true
+      shift
+      ;;
+    --author-model)
+      need_arg "$@"
+      AUTHOR_MODEL="$2"
+      shift 2
+      ;;
+    --check-handoff)
+      CHECK_HANDOFF=true
       shift
       ;;
     --allow-bus-only)
@@ -394,9 +419,14 @@ else
   LAST_SHA=""
   LAST_LINE=""
   LAST_AUTHOR=""
+  LAST_QA_MODEL=""
   IGNORED_NON_QA=0
   LEGACY_COUNT=0
   lineno=0
+  # Extract a "[model=X]" marker from a header author/field (empty if absent).
+  extract_model() { # $1 = text
+    if [[ "$1" =~ \[model=([A-Za-z0-9._:/-]+)\] ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
+  }
   while IFS= read -r line || [[ -n "$line" ]]; do
     lineno=$((lineno + 1))
     [[ "$line" == "###"* ]] || continue
@@ -407,6 +437,10 @@ else
       vbranch="${BASH_REMATCH[3]}"
       vsha="${BASH_REMATCH[4]}"
       [[ "$vbranch" == "$CURRENT_BRANCH" ]] || continue
+      # The author field may carry a "[model=X]" marker (bus_append.sh --model).
+      vmodel="$(extract_model "$author")"
+      author="${author%%\[model=*}"
+      author="${author%"${author##*[![:space:]]}"}"
       author_lc="$(lower "$author")"
       if [[ "$author_lc" != *qa* ]]; then
         IGNORED_NON_QA=$((IGNORED_NON_QA + 1))
@@ -417,6 +451,7 @@ else
       LAST_SHA="$(lower "$vsha")"
       LAST_LINE="$lineno"
       LAST_AUTHOR="$author"
+      LAST_QA_MODEL="$vmodel"
     elif [[ "$line" =~ $LEGACY_RE ]]; then
       LEGACY_COUNT=$((LEGACY_COUNT + 1))
     fi
@@ -442,6 +477,125 @@ else
       echo "[FAIL] QA APPROVE (${QA_BASENAME}:${LAST_LINE}) covers ${CURRENT_BRANCH}@${LAST_SHA}, which is not an ancestor of HEAD ${HEAD_SHA:0:12} (history rewritten?): re-review needed for new commits." >&2
     fi
     ERRORS=$((ERRORS + 1))
+  fi
+fi
+
+# -----------------------------------------------------------------------------
+# Gate 6: Cross-model QA (optional, --require-cross-model-qa)
+#
+# A zero-token pre-QA gate: if the QA reviewer's model equals the author's model
+# (same model family/name), the review was NOT independent across models. Only
+# blocks when BOTH models are known; otherwise WARN (single-model fallback).
+# -----------------------------------------------------------------------------
+# Compare two model strings by family: case-insensitive, ignoring a trailing
+# -YYYYMMDD date and version suffixes, so "claude-opus" ~ "claude-opus-4-8".
+model_family() { # $1 = model id -> normalized family token
+  local m
+  m="$(lower "$1")"
+  m="${m%%@*}"                 # drop any registry/@tag
+  m="$(printf '%s' "$m" | sed -E 's/-[0-9]{6,8}$//')"   # drop trailing date
+  m="$(printf '%s' "$m" | sed -E 's/[._/:-]+/-/g')"     # normalize separators
+  # Keep vendor + first two name tokens (e.g. claude-opus) as the family.
+  printf '%s' "$m" | awk -F- '{ if (NF>=2) print $1"-"$2; else print $1 }'
+}
+
+if [[ "$REQUIRE_CROSS_MODEL_QA" == true ]]; then
+  echo "-----------------------------------------------------------------"
+  echo "[QA] Cross-model QA check (--require-cross-model-qa)..."
+  QA_MODEL="${LAST_QA_MODEL:-}"
+  A_MODEL="$AUTHOR_MODEL"
+  # Fall back to a RESULT header model (this branch) or the lease model.
+  if [[ -z "$A_MODEL" && -n "$TARGET_QA_FILE" && -f "$TARGET_QA_FILE" ]]; then
+    RES_RE='^###[[:space:]]+\[[^]]*\][[:space:]]+([^>|]*\[model=[A-Za-z0-9._:/-]+\][^>|]*)[[:space:]]+->[^|]*\|[[:space:]]*RESULT[[:space:]]+([^[:space:]]+)@([0-9a-fA-F]{7,40})([[:space:]]|$)'
+    while IFS= read -r rline || [[ -n "$rline" ]]; do
+      [[ "$rline" == "###"* ]] || continue
+      if [[ "$rline" =~ $RES_RE ]]; then
+        rbranch="${BASH_REMATCH[2]}"
+        [[ "$rbranch" == "$CURRENT_BRANCH" ]] || continue
+        rm_model="$(extract_model "${BASH_REMATCH[1]}")"
+        [[ -n "$rm_model" ]] && A_MODEL="$rm_model"
+      fi
+    done < "$TARGET_QA_FILE"
+  fi
+  LEASE_FILE="$REPO_DIR/status/coordinator.lease"
+  if [[ -z "$A_MODEL" && -f "$LEASE_FILE" ]]; then
+    lk=""; lv=""
+    while IFS='=' read -r lk lv; do
+      [[ "$lk" == "model" ]] && A_MODEL="${lv%$'\r'}"
+    done < "$LEASE_FILE"
+  fi
+
+  if [[ -z "$QA_MODEL" || -z "$A_MODEL" ]]; then
+    echo "[WARN] Cross-model QA: model info incomplete (QA='${QA_MODEL:-?}', author='${A_MODEL:-?}'); single-model fallback, not blocking."
+  else
+    QF="$(model_family "$QA_MODEL")"; AF="$(model_family "$A_MODEL")"
+    if [[ "$QF" == "$AF" ]]; then
+      echo "[FAIL] Cross-model QA required: author and QA used the same model family ('${QF}'). Re-review with a different model." >&2
+      ERRORS=$((ERRORS + 1))
+    else
+      echo "[PASS] Cross-model QA: author '${A_MODEL}' (${AF}) reviewed by '${QA_MODEL}' (${QF})."
+    fi
+  fi
+fi
+
+# -----------------------------------------------------------------------------
+# Gate 7: HANDOFF.md mechanical caps (--check-handoff, or auto when HANDOFF.md
+# is in the branch diff). Saves Frontier QA tokens on deterministic cap checks:
+#   FAIL if HANDOFF.md > 160 lines, or any non-table line / table cell > 200 chars.
+#   WARN if HANDOFF.md > 150 lines.
+# -----------------------------------------------------------------------------
+HANDOFF_IN_DIFF=false
+if [[ -n "$CHANGED_FILES" ]] && printf '%s\n' "$CHANGED_FILES" | grep -qx 'HANDOFF.md'; then
+  HANDOFF_IN_DIFF=true
+fi
+if [[ "$CHECK_HANDOFF" == true || "$HANDOFF_IN_DIFF" == true ]]; then
+  HANDOFF_PATH="$REPO_DIR/HANDOFF.md"
+  echo "-----------------------------------------------------------------"
+  echo "[HANDOFF] Checking HANDOFF.md mechanical caps..."
+  if [[ ! -f "$HANDOFF_PATH" ]]; then
+    if [[ "$CHECK_HANDOFF" == true ]]; then
+      echo "[WARN] --check-handoff given but no HANDOFF.md at ${HANDOFF_PATH}."
+    fi
+  else
+    HO_LINES="$(wc -l < "$HANDOFF_PATH" | tr -d ' ')"
+    if [[ -s "$HANDOFF_PATH" && -n "$(tail -c 1 "$HANDOFF_PATH")" ]]; then HO_LINES=$((HO_LINES + 1)); fi
+    HO_OVER=0
+    ho_lineno=0
+    while IFS= read -r hline || [[ -n "$hline" ]]; do
+      ho_lineno=$((ho_lineno + 1))
+      if [[ "$hline" =~ ^[[:space:]]*\| ]]; then
+        # Pipe-delimited table row: check each cell.
+        rest="$hline"
+        cellno=0
+        while [[ -n "$rest" ]]; do
+          cell="${rest%%|*}"
+          if [[ "$rest" == *"|"* ]]; then rest="${rest#*|}"; else rest=""; fi
+          cellno=$((cellno + 1))
+          if (( ${#cell} > 200 )); then
+            echo "[FAIL] HANDOFF.md:${ho_lineno} table cell ${cellno} exceeds 200 chars (${#cell})." >&2
+            HO_OVER=$((HO_OVER + 1))
+          fi
+        done
+      else
+        if (( ${#hline} > 200 )); then
+          echo "[FAIL] HANDOFF.md:${ho_lineno} line exceeds 200 chars (${#hline})." >&2
+          HO_OVER=$((HO_OVER + 1))
+        fi
+      fi
+    done < "$HANDOFF_PATH"
+    if (( HO_LINES > 160 )); then
+      echo "[FAIL] HANDOFF.md is ${HO_LINES} lines (> 160 cap)." >&2
+      ERRORS=$((ERRORS + 1))
+    elif (( HO_LINES > 150 )); then
+      echo "[WARN] HANDOFF.md is ${HO_LINES} lines (> 150; approaching the 160 cap)."
+    fi
+    if (( HO_OVER > 0 )); then
+      echo "[FAIL] HANDOFF.md has ${HO_OVER} over-length line(s)/cell(s) (> 200 chars)." >&2
+      ERRORS=$((ERRORS + 1))
+    fi
+    if (( HO_LINES <= 150 && HO_OVER == 0 )); then
+      echo "[PASS] HANDOFF.md within caps (${HO_LINES} lines, no over-length lines/cells)."
+    fi
   fi
 fi
 

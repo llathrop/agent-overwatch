@@ -409,25 +409,49 @@ representing its current task, progress, and verification status:
 STATUS_EOF
 write_file_safe "$TARGET_ABS/status/README.md" "$STATUS_README" "Status Directory README"
 
-# 4. .gitignore: the bus is local coordination and must not be tracked.
-#    Existing files keep their content; only the missing line is appended.
-#    HANDOFF.md stays tracked for cross-machine handoff.
+# 4. .gitignore: local coordination runtime files must not be tracked. Existing
+#    files keep their content; only the missing lines are appended (idempotent).
+#    HANDOFF.md stays tracked for cross-machine handoff. The peer control-plane
+#    JSONL + its lock/temp files and the status/evidence/ directory are local too.
 GITIGNORE_FILE="$TARGET_ABS/.gitignore"
+# Patterns managed here, in order. AGENT_BUS.md first keeps the appended block
+# readable; the peer-comms entries follow it.
+GITIGNORE_PATTERNS=("AGENT_BUS.md" "status/peer_comms.jsonl" "status/peer_comms.jsonl.*" "status/.peer_comms.jsonl.*" "status/evidence/")
+
+# Compute which patterns are still missing from an existing .gitignore.
+missing_patterns() {
+  local p
+  for p in "${GITIGNORE_PATTERNS[@]}"; do
+    if [[ -f "$GITIGNORE_FILE" ]] && grep -qxF "$p" "$GITIGNORE_FILE"; then
+      continue
+    fi
+    printf '%s\n' "$p"
+  done
+}
+
 if [[ "$NO_BUS" == true ]]; then
   :
-elif [[ -f "$GITIGNORE_FILE" ]] && grep -qxF "AGENT_BUS.md" "$GITIGNORE_FILE"; then
-  echo "[SKIP] ${GITIGNORE_FILE} already ignores AGENT_BUS.md"
-elif [[ "$DRY_RUN" == true ]]; then
-  echo "[DRY-RUN] Would add 'AGENT_BUS.md' to ${GITIGNORE_FILE}"
 else
-  if [[ -s "$GITIGNORE_FILE" && -n "$(tail -c 1 "$GITIGNORE_FILE")" ]]; then
-    printf '\n' >> "$GITIGNORE_FILE"
+  MISSING="$(missing_patterns)"
+  if [[ -z "$MISSING" ]]; then
+    echo "[SKIP] ${GITIGNORE_FILE} already ignores AGENT_BUS.md and the peer-comms runtime files"
+  elif [[ "$DRY_RUN" == true ]]; then
+    while IFS= read -r p; do
+      [[ -n "$p" ]] && echo "[DRY-RUN] Would add '${p}' to ${GITIGNORE_FILE}"
+    done <<< "$MISSING"
+  else
+    if [[ -s "$GITIGNORE_FILE" && -n "$(tail -c 1 "$GITIGNORE_FILE")" ]]; then
+      printf '\n' >> "$GITIGNORE_FILE"
+    fi
+    while IFS= read -r p; do
+      [[ -n "$p" ]] || continue
+      printf '%s\n' "$p" >> "$GITIGNORE_FILE"
+      echo "[OK] Added '${p}' to ${GITIGNORE_FILE}"
+    done <<< "$MISSING"
   fi
-  printf '%s\n' "AGENT_BUS.md" >> "$GITIGNORE_FILE"
-  echo "[OK] Added 'AGENT_BUS.md' to ${GITIGNORE_FILE}"
 fi
 if [[ "$NO_BUS" != true ]]; then
-  echo "[NOTE] AGENT_BUS.md is local coordination (git-ignored, not committed). Use the tracked HANDOFF.md for cross-machine handoff."
+  echo "[NOTE] AGENT_BUS.md and status/peer_comms.jsonl are local coordination (git-ignored, not committed). Use the tracked HANDOFF.md for cross-machine handoff."
 fi
 
 # 5. .overwatch/secret-allowlist for overwatch_watch.sh
