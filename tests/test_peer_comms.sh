@@ -147,16 +147,66 @@ check "--tmp file is 0600" test "$(stat -c '%a' "$TMPBASE/peer_comms.jsonl" 2>/d
 out="$(bash "$PM" read --tmp --repo "$RREPO" --compact)"
 check "--tmp read returns the sent message" contains "$out" "via tmp"
 
-# PEER_MSG_TMP_ROOT validation: empty, embedded newline, or symlinked root rejected (exit 2).
+# PEER_MSG_TMP_ROOT validation: empty, embedded newline, relative, '/', dot-segments,
+# non-existent parent, symlinked root/ancestor, or non-sticky writable parent rejected (exit 2).
 err="$(PEER_MSG_TMP_ROOT="" bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$?
 check "empty PEER_MSG_TMP_ROOT refused (exit 2)" test "$rc" -eq 2
 err="$(PEER_MSG_TMP_ROOT=$'/tmp/a\nb' bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$?
 check "newline in PEER_MSG_TMP_ROOT refused (exit 2)" test "$rc" -eq 2
-mkdir -p "$TMP/real-tmproot"; chmod 700 "$TMP/real-tmproot"
+for subcmd in send read rotate peers; do
+  case "$subcmd" in
+    send)   err="$(PEER_MSG_TMP_ROOT="relative/ao" bash "$PM" send --from d --to a --type STATUS --summary x --tmp --repo "$RREPO" 2>&1)"; rc=$? ;;
+    read)   err="$(PEER_MSG_TMP_ROOT="relative/ao" bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$? ;;
+    rotate) err="$(PEER_MSG_TMP_ROOT="relative/ao" bash "$PM" rotate --tmp --repo "$RREPO" --keep 1 2>&1)"; rc=$? ;;
+    peers)  err="$(PEER_MSG_TMP_ROOT="relative/ao" bash "$PM" peers --tmp --repo "$RREPO" 2>&1)"; rc=$? ;;
+  esac
+  check "relative PEER_MSG_TMP_ROOT refused by --tmp $subcmd (exit 2)" test "$rc" -eq 2
+done
+err="$(PEER_MSG_TMP_ROOT="/" bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "root '/' PEER_MSG_TMP_ROOT refused (exit 2)" test "$rc" -eq 2
+err="$(PEER_MSG_TMP_ROOT="$TMP/../ao" bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "'..' in PEER_MSG_TMP_ROOT refused (exit 2)" test "$rc" -eq 2
+err="$(PEER_MSG_TMP_ROOT="$TMP/./ao" bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "'.' in PEER_MSG_TMP_ROOT refused (exit 2)" test "$rc" -eq 2
+
+for subcmd in send read rotate peers; do
+  case "$subcmd" in
+    send)   err="$(PEER_MSG_TMP_ROOT="$TMP/no-such-parent/ao" bash "$PM" send --from d --to a --type STATUS --summary x --tmp --repo "$RREPO" 2>&1)"; rc=$? ;;
+    read)   err="$(PEER_MSG_TMP_ROOT="$TMP/no-such-parent/ao" bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$? ;;
+    rotate) err="$(PEER_MSG_TMP_ROOT="$TMP/no-such-parent/ao" bash "$PM" rotate --tmp --repo "$RREPO" --keep 1 2>&1)"; rc=$? ;;
+    peers)  err="$(PEER_MSG_TMP_ROOT="$TMP/no-such-parent/ao" bash "$PM" peers --tmp --repo "$RREPO" 2>&1)"; rc=$? ;;
+  esac
+  check "missing parent PEER_MSG_TMP_ROOT refused by --tmp $subcmd (exit 2)" test "$rc" -eq 2
+done
+
+mkdir -p "$TMP/real-tmproot/sub"; chmod 700 "$TMP/real-tmproot" "$TMP/real-tmproot/sub"
 ln -s "$TMP/real-tmproot" "$TMP/sym-tmproot"
 err="$(PEER_MSG_TMP_ROOT="$TMP/sym-tmproot" bash "$PM" send --from d --to a --type STATUS --summary x --tmp --repo "$RREPO" 2>&1)"; rc=$?
 check "--tmp refuses symlinked PEER_MSG_TMP_ROOT (exit 2)" test "$rc" -eq 2
-rm -rf "$TMP/sym-tmproot" "$TMP/real-tmproot"
+
+ln -s "$TMP/real-tmproot" "$TMP/sym-ancestor"
+for subcmd in send read rotate peers; do
+  case "$subcmd" in
+    send)   err="$(PEER_MSG_TMP_ROOT="$TMP/sym-ancestor/ao" bash "$PM" send --from d --to a --type STATUS --summary x --tmp --repo "$RREPO" 2>&1)"; rc=$? ;;
+    read)   err="$(PEER_MSG_TMP_ROOT="$TMP/sym-ancestor/ao" bash "$PM" read --tmp --repo "$RREPO" 2>&1)"; rc=$? ;;
+    rotate) err="$(PEER_MSG_TMP_ROOT="$TMP/sym-ancestor/ao" bash "$PM" rotate --tmp --repo "$RREPO" --keep 1 2>&1)"; rc=$? ;;
+    peers)  err="$(PEER_MSG_TMP_ROOT="$TMP/sym-ancestor/ao" bash "$PM" peers --tmp --repo "$RREPO" 2>&1)"; rc=$? ;;
+  esac
+  check "symlinked ancestor PEER_MSG_TMP_ROOT refused by --tmp $subcmd (exit 2)" test "$rc" -eq 2
+done
+err="$(PEER_MSG_TMP_ROOT="$TMP/sym-ancestor/sub/ao" bash "$PM" send --from d --to a --type STATUS --summary x --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "deep symlinked ancestor PEER_MSG_TMP_ROOT refused (exit 2)" test "$rc" -eq 2
+rm -rf "$TMP/sym-tmproot" "$TMP/sym-ancestor" "$TMP/real-tmproot"
+
+mkdir -p "$TMP/nonsticky-parent" "$TMP/sticky-parent"
+chmod 777 "$TMP/nonsticky-parent"
+chmod 1777 "$TMP/sticky-parent"
+err="$(PEER_MSG_TMP_ROOT="$TMP/nonsticky-parent/ao" bash "$PM" send --from d --to a --type STATUS --summary x --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "non-sticky 0777 parent of PEER_MSG_TMP_ROOT refused (exit 2)" test "$rc" -eq 2
+PEER_MSG_TMP_ROOT="$TMP/sticky-parent/ao" bash "$PM" send --from d --to a --type STATUS --summary x --tmp --repo "$RREPO" >/dev/null; rc=$?
+check "sticky 1777 parent of PEER_MSG_TMP_ROOT allowed (exit 0)" test "$rc" -eq 0
+chmod 700 "$TMP/nonsticky-parent" "$TMP/sticky-parent"
+rm -rf "$TMP/nonsticky-parent" "$TMP/sticky-parent"
 
 # Symlinked --tmp file is refused.
 rm -f "$TMPBASE/peer_comms.jsonl"

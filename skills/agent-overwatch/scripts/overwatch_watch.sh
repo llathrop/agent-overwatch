@@ -842,6 +842,7 @@ BEGIN {
       rec_to_el[rn, ti] = clean_line(to_elems[ti])
     }
     rec_type[rn] = clean_line(fields["type"])
+    rec_ref[rn] = clean_line(fields["ref"])
     rec_sum[rn] = clean_line(fields["summary"])
     next
   }
@@ -868,6 +869,8 @@ END {
       age_min = (diff <= 0) ? 0 : int(diff / 60)
       if (age_min < tout) continue
       answered = 0
+      rref = rec_ref[i]
+      gsub(/^[ \t]+|[ \t]+$/, "", rref)
       for (j = i + 1; j <= rn; j++) {
         at = rec_type[j]
         if (at != "ACK" && at != "STATUS" && at != "QA_VERDICT" && at != "RESULT") continue
@@ -879,8 +882,10 @@ END {
           if (tel != "" && af == tel) { answered = 1; break }
         }
         if (answered) break
-        if (rt == "QA_REQ" && index(tolower(af), "qa") > 0) { answered = 1; break }
         if (rid != "" && index(rec_sum[j], rid) > 0) { answered = 1; break }
+        aref = rec_ref[j]
+        gsub(/^[ \t]+|[ \t]+$/, "", aref)
+        if (rt == "QA_REQ" && index(tolower(af), "qa") > 0 && rref != "" && aref == rref) { answered = 1; break }
       }
       if (!answered) {
         printf "%s\n%s\n%d\n%s\n", rid, rec_to[i], age_min, rt
@@ -1015,7 +1020,7 @@ check_peer_comms() {
 }
 
 unacked_scan() { # $1 = peer_file, $2 = now_epoch, $3 = timeout_min
-  local peer_file="$1" now_ep="$2" tout="$3"
+  local peer_file="$1" now_ep="$2" tout="$3" rc=0
   if command -v python3 >/dev/null 2>&1; then
     AO_NOW_EPOCH="$now_ep" AO_TIMEOUT="$tout" python3 -c '
 import json, os, re, sys
@@ -1073,6 +1078,7 @@ with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as fh:
             "to_list": to_list,
             "to_csv": to_csv,
             "type": clean(obj.get("type", "")),
+            "ref": clean(obj.get("ref", "")),
             "summary": clean(obj.get("summary", "")),
         })
 
@@ -1091,6 +1097,7 @@ for i, r in enumerate(recs):
         continue
     answered = False
     to_set = set(r["to_list"])
+    rref = r["ref"].strip()
     for j in range(i + 1, len(recs)):
         a = recs[j]
         if a["type"] not in ANS_TYPES:
@@ -1099,18 +1106,23 @@ for i, r in enumerate(recs):
         if afrom in to_set:
             answered = True
             break
-        if r["type"] == "QA_REQ" and "qa" in afrom.lower():
+        if r["id"] and r["id"] in a["summary"]:
             answered = True
             break
-        if r["id"] and r["id"] in a["summary"]:
+        aref = a["ref"].strip()
+        if r["type"] == "QA_REQ" and "qa" in afrom.lower() and rref and aref == rref:
             answered = True
             break
     if not answered:
         sys.stdout.write("%s\n%s\n%d\n%s\n" % (r["id"], r["to_csv"], age_min, r["type"]))
-' "$peer_file" 2>/dev/null || true
+' "$peer_file" || rc=$?
   else
     LC_ALL=C AO_MODE=unacked AO_NOW_EPOCH="$now_ep" AO_TIMEOUT="$tout" \
-      awk "$PEER_JSON_AWK" "$peer_file" 2>/dev/null || true
+      awk "$PEER_JSON_AWK" "$peer_file" || rc=$?
+  fi
+  if (( rc != 0 )); then
+    echo "[WARN] unacked_scan parser failed for ${peer_file} (rc=${rc})" >&2
+    return 0
   fi
 }
 

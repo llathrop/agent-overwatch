@@ -179,9 +179,58 @@ no_newline() { # $1 = label, $2 = value
 validate_tmp_root() {
   [[ -n "$PEER_MSG_TMP_ROOT" ]] || refuse "PEER_MSG_TMP_ROOT must not be empty"
   no_newline "PEER_MSG_TMP_ROOT" "$PEER_MSG_TMP_ROOT"
+  [[ "$PEER_MSG_TMP_ROOT" == /* ]] || refuse "PEER_MSG_TMP_ROOT must be an absolute path"
+  while [[ "$PEER_MSG_TMP_ROOT" == *//* ]]; do
+    PEER_MSG_TMP_ROOT="${PEER_MSG_TMP_ROOT/\/\///}"
+  done
   while [[ "$PEER_MSG_TMP_ROOT" != "/" && "$PEER_MSG_TMP_ROOT" == */ ]]; do
     PEER_MSG_TMP_ROOT="${PEER_MSG_TMP_ROOT%/}"
   done
+  [[ "$PEER_MSG_TMP_ROOT" != "/" ]] || refuse "PEER_MSG_TMP_ROOT must not be '/'"
+  case "/${PEER_MSG_TMP_ROOT}/" in
+    */../*|*/./*)
+      refuse "PEER_MSG_TMP_ROOT must not contain '.' or '..' components"
+      ;;
+  esac
+
+  local root_parent phys_parent sys_name
+  root_parent="$(dirname -- "$PEER_MSG_TMP_ROOT")"
+  [[ -d "$root_parent" ]] || refuse "Refusing: PEER_MSG_TMP_ROOT parent does not exist: $root_parent"
+
+  sys_name="$(uname -s 2>/dev/null || echo "")"
+  if [[ -L "$root_parent" ]]; then
+    if [[ "$sys_name" != "Darwin" || "$root_parent" != "/tmp" ]]; then
+      refuse "Refusing: PEER_MSG_TMP_ROOT parent is a symlink: $root_parent"
+    fi
+  fi
+
+  phys_parent="$(cd -P -- "$root_parent" 2>/dev/null && pwd -P)" || refuse "Refusing: cannot resolve physical parent of PEER_MSG_TMP_ROOT: $root_parent"
+  if [[ "$phys_parent" != "$root_parent" ]]; then
+    if [[ "$sys_name" == "Darwin" && ( "$root_parent" == "/tmp" || "$root_parent" == /var/folders/* ) && "$phys_parent" == "/private${root_parent}" ]]; then
+      :
+    else
+      refuse "Refusing: PEER_MSG_TMP_ROOT has symlinked ancestor ($root_parent -> $phys_parent)"
+    fi
+  fi
+
+  local p_uid my_uid p_mode mode_num
+  p_uid="$(stat -c '%u' -- "$phys_parent" 2>/dev/null || stat -f '%u' -- "$phys_parent" 2>/dev/null || echo "")"
+  my_uid="$(id -u 2>/dev/null || echo "")"
+  if [[ -z "$p_uid" || -z "$my_uid" ]]; then
+    refuse "Refusing: cannot verify ownership of PEER_MSG_TMP_ROOT parent: $root_parent"
+  fi
+  if [[ "$p_uid" != "$my_uid" && "$p_uid" != "0" ]]; then
+    refuse "Refusing: PEER_MSG_TMP_ROOT parent $root_parent is not owned by current user or root"
+  fi
+
+  p_mode="$(stat -c '%a' -- "$phys_parent" 2>/dev/null || stat -f '%Lp' -- "$phys_parent" 2>/dev/null || echo "")"
+  if [[ -z "$p_mode" || ! "$p_mode" =~ ^[0-7]+$ ]]; then
+    refuse "Refusing: cannot verify permissions of PEER_MSG_TMP_ROOT parent: $root_parent"
+  fi
+  mode_num=$((8#$p_mode))
+  if (( (mode_num & 8#022) != 0 && (mode_num & 8#1000) == 0 )); then
+    refuse "Refusing: PEER_MSG_TMP_ROOT parent $root_parent is group/world-writable without sticky bit (mode $p_mode)"
+  fi
 }
 
 # -----------------------------------------------------------------------------
@@ -284,7 +333,7 @@ ensure_file_for_write() {
     local parent="$PEER_MSG_TMP_ROOT"
     [[ ! -L "$parent" ]] || refuse "Refusing: $parent is a symlink"
     if [[ ! -e "$parent" ]]; then
-      mkdir -m 700 -- "$parent" 2>/dev/null || mkdir -p -- "$parent" || die "cannot create $parent"
+      mkdir -m 700 -- "$parent" 2>/dev/null || mkdir -- "$parent" || die "cannot create $parent"
       chmod 700 -- "$parent" 2>/dev/null || true
     fi
     assert_safe_node "$parent"

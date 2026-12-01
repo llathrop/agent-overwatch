@@ -621,8 +621,9 @@ check "watchdog does not repeat already-emitted UNACKED" test -z "$out"
 # - pc_before: ACK appears BEFORE QA_REQ -> still UNACKED!
 # - pc2:
 #   - req-recip: answered by ACK from recipient in 'to' -> NOT UNACKED
-#   - req-qa-from: QA_REQ to 'claude-peer', answered by QA_VERDICT from 'claude-qa-peer' -> NOT UNACKED
+#   - req-qa-from: QA_REQ to 'claude-peer' with matching ref, answered by QA_VERDICT from 'claude-qa-peer' -> NOT UNACKED
 #   - req-brief-id: BRIEF to 'dev-1', answered by STATUS from 'helper' mentioning 'msg-brief-id' -> NOT UNACKED
+#   - req-qa-unrelated: QA_REQ followed by unrelated QA_VERDICT from 'other-qa-bot' with different ref and no id -> STILL UNACKED
 #   - req-sec: unacked QA_REQ with secret-bearing 'to' -> redacted in UNACKED
 WDP_BEF="$WD/pc_before.jsonl"
 cat > "$WDP_BEF" <<'EOF'
@@ -634,11 +635,13 @@ WDP2="$WD/pc2.jsonl"
 cat > "$WDP2" <<EOF
 {"ts":"2026-12-01T11:10:00Z","id":"msg-recip","from":"dev-1","model":"","to":["qa-1","coord"],"type":"QA_REQ","ref":"","summary":"recip test","evidence_ref":""}
 {"ts":"2026-12-01T11:11:00Z","id":"ack-recip","from":"coord","model":"","to":["dev-1"],"type":"ACK","ref":"","summary":"on it","evidence_ref":""}
-{"ts":"2026-12-01T11:12:00Z","id":"msg-qa-from","from":"dev-1","model":"","to":["claude-peer"],"type":"QA_REQ","ref":"","summary":"qa-named reply","evidence_ref":""}
-{"ts":"2026-12-01T11:13:00Z","id":"verdict-qa","from":"claude-qa-peer","model":"","to":["dev-1"],"type":"QA_VERDICT","ref":"","summary":"approve","evidence_ref":""}
+{"ts":"2026-12-01T11:12:00Z","id":"msg-qa-from","from":"dev-1","model":"","to":["claude-peer"],"type":"QA_REQ","ref":"feat/alias@1111aaaa","summary":"qa-named reply","evidence_ref":""}
+{"ts":"2026-12-01T11:13:00Z","id":"verdict-qa","from":"claude-qa-peer","model":"","to":["dev-1"],"type":"QA_VERDICT","ref":"feat/alias@1111aaaa","summary":"approve","evidence_ref":""}
 {"ts":"2026-12-01T11:14:00Z","id":"msg-brief-id","from":"coord","model":"","to":["dev-1"],"type":"BRIEF","ref":"","summary":"do task","evidence_ref":""}
 {"ts":"2026-12-01T11:15:00Z","id":"stat-id","from":"helper","model":"","to":["coord"],"type":"STATUS","ref":"","summary":"working on msg-brief-id now","evidence_ref":""}
+{"ts":"2026-12-01T11:16:00Z","id":"msg-qa-unrelated","from":"dev-1","model":"","to":["qa-target"],"type":"QA_REQ","ref":"feat/mine@1234abcd","summary":"needs specific qa","evidence_ref":""}
 {"ts":"2026-12-01T11:20:00Z","id":"msg-sec","from":"dev-1","model":"","to":["${FAKE_GH}"],"type":"QA_REQ","ref":"","summary":"secret to","evidence_ref":""}
+{"ts":"2026-12-01T11:21:00Z","id":"verdict-other-qa","from":"other-qa-bot","model":"","to":["dev-2"],"type":"QA_VERDICT","ref":"feat/other@deadbeef","summary":"approve unrelated pr","evidence_ref":""}
 EOF
 
 NOPY_W="$TMP/nopy-watch"; mkdir -p "$NOPY_W"
@@ -658,8 +661,9 @@ run_unacked_checks() { # $1 = label, $2 = PATH, $3 = state file
   check "$lbl: prior ACK before QA_REQ does not satisfy it" contains "$ubef" "UNACKED: msg-ack-before to=qa-1 age=50m (QA_REQ)"
   uout="$(OVERWATCH_NOW_EPOCH=1796126400 PATH="$p" bash "$WATCH" --once --since-now --state "$sf" --allowlist /dev/null --bus "$WDB" --peer-comms "$WDP2" --qa-req-timeout 15)"
   check "$lbl: recipient ACK suppresses UNACKED" not_contains "$uout" "msg-recip"
-  check "$lbl: qa-named responder QA_VERDICT suppresses UNACKED" not_contains "$uout" "msg-qa-from"
+  check "$lbl: qa-named responder with matching ref suppresses UNACKED" not_contains "$uout" "msg-qa-from"
   check "$lbl: STATUS mentioning BRIEF id suppresses UNACKED" not_contains "$uout" "msg-brief-id"
+  check "$lbl: unrelated qa-named QA_VERDICT with different ref does NOT suppress UNACKED" contains "$uout" "UNACKED: msg-qa-unrelated to=qa-target age=44m (QA_REQ)"
   check "$lbl: UNACKED redacts secret in recipient" contains "$uout" "UNACKED: msg-sec to=<redacted: possible secret> age=40m (QA_REQ)"
   check "$lbl: UNACKED never leaks secret value" not_contains "$uout" "$FAKE_GH"
 }
