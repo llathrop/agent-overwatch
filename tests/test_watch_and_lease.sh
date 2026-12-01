@@ -495,7 +495,7 @@ check "secret-allowlist examples are all commented" \
   test -z "$(grep -vE '^[[:space:]]*(#|$)' "$I/root/.overwatch/secret-allowlist")"
 check "no lease placeholder created" test ! -e "$I/root/status/coordinator.lease"
 check "HANDOFF has Coordinator section" grep -q '^## Coordinator' "$I/root/HANDOFF.md"
-check "HANDOFF has size-cap guidance" grep -qF 'keep each cell/bullet ≤ 200 chars' "$I/root/HANDOFF.md"
+check "HANDOFF has size-cap guidance" grep -qF 'keep each non-table line / table cell ≤ 200 chars' "$I/root/HANDOFF.md"
 bash "$INIT" "$I/root" >/dev/null 2>&1
 check "re-run does not duplicate .gitignore line" test "$(grep -c '^AGENT_BUS.md$' "$I/root/.gitignore")" -eq 1
 

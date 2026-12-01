@@ -5,7 +5,9 @@ A general-purpose, cross-platform multi-agent workflow skill, plugin bundle, ins
 ## Why Agent Overwatch
 
 - **Don't defer independent work:** If necessary work doesn't depend on work already in progress, don't defer it. Run it now on a separate agent (`research-agent`, `dev-agent`, `deploy-agent`) across non-overlapping files, modules, and worktrees.
-- **Mandatory independent QA:** Every research plan, code diff, backup, and deployment is independently verified by a strictly read-only `qa-agent` (`APPROVE` or `HOLD` with exact file/line/command evidence) before moving forward or merging.
+- **Mandatory independent & cross-model QA:** Every research plan, code diff, backup, and deployment is independently verified by a strictly read-only `qa-agent` (`APPROVE`, `HOLD`, or `VETO` with exact file/line/command evidence). When multiple model families are available, a Primary Coordinator and Peer Model Cluster pair Model A authoring with single-pass Model B QA (`--require-cross-model-qa`).
+- **Token & cost efficiency:** Lazy-loaded `references/` enforced by [check_skill_refs.sh](skills/agent-overwatch/scripts/check_skill_refs.sh), zero-token deterministic pre-QA checks before waking Frontier QA, diff-only incremental re-QA, and compact two-plane messaging (`scripts/peer_msg.sh` JSONL control plane vs `AGENT_BUS.md` / `status/evidence/` audit plane).
+- **Risk-proportional deployment discipline:** Read-only and pure local code branches skip deploy ceremony; state-changing infra/ops rollouts follow the 9-phase gated pipeline, 4-part contract, Facts Fences, and [PHASE_PROGRESS.template.md](skills/agent-overwatch/templates/PHASE_PROGRESS.template.md) in [deployment-discipline.md](skills/agent-overwatch/references/deployment-discipline.md).
 - **Portable across tools:** The workflow is plain Markdown and shell, so any agent or human can follow it. [install.sh](install.sh) and the per-tool adapters in `examples/` cover Antigravity, Claude Code, Codex CLI, Gemini CLI, Cursor, and GitHub Issue/PR templates.
 - **Atomic Git & GitHub discipline:** Small, single-purpose feature branches, incremental QA-gated merges back to `main`, automated pre-merge verification via [verify_atomic_branch.sh](skills/agent-overwatch/scripts/verify_atomic_branch.sh), and strict upstream safety guardrails for public repositories.
 
@@ -88,9 +90,17 @@ Paths and Antigravity runtime behavior verified on 2026-11-15. Earlier versions 
 ./skills/agent-overwatch/scripts/init_workspace.sh /path/to/your-project
 ./skills/agent-overwatch/scripts/init_workspace.sh /path/to/your-project/services/api --subdir
 ./skills/agent-overwatch/scripts/verify_atomic_branch.sh --repo /path/to/your-project --base main
+./skills/agent-overwatch/scripts/check_skill_refs.sh
 ```
 
 Read the workflow manual first: [skills/agent-overwatch/SKILL.md](skills/agent-overwatch/SKILL.md).
+
+Key coordination & verification scripts under `skills/agent-overwatch/scripts/`:
+- [init_workspace.sh](skills/agent-overwatch/scripts/init_workspace.sh): workspace scaffolding (`--subdir`, `--no-bus`, `--dry-run`, `--force`)
+- [verify_atomic_branch.sh](skills/agent-overwatch/scripts/verify_atomic_branch.sh): pre-merge branch, secret, `--require-cross-model-qa`, `--check-handoff`, and QA verdict gate
+- [check_skill_refs.sh](skills/agent-overwatch/scripts/check_skill_refs.sh): verifies `SKILL.md` Required References coverage and `MANDATORY:` pointers
+- [peer_msg.sh](skills/agent-overwatch/scripts/peer_msg.sh): two-plane compact JSONL control-plane messaging (`status/peer_comms.jsonl` or `--tmp`)
+- [bus_append.sh](skills/agent-overwatch/scripts/bus_append.sh), [coordinator_lease.sh](skills/agent-overwatch/scripts/coordinator_lease.sh), [overwatch_watch.sh](skills/agent-overwatch/scripts/overwatch_watch.sh): audit bus, coordinator lease, and live rollout watcher
 
 ## Portable Subagent Roles
 

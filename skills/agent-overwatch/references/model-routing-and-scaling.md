@@ -88,3 +88,20 @@ Parallel lanes multiply spend. Track it only when real numbers exist.
 3. **If no usage numbers are available, ignore this section.** Don't estimate tokens, don't guess at spend, and don't throttle parallelism on a hunch.
 4. **On a rate limit or HTTP 429:** pause instead of retrying in a loop. Record the state in `HANDOFF.md` (running lanes, branches with SHAs, verdicts pending, the next step) so another session can resume, then retry later or fall back per section 2.
 5. **Optional bus entry:** `scripts/bus_append.sh --type USAGE` with the figure and its source (for example `weekly limit 76% per /usage`), so other sessions see it.
+
+---
+
+## 6. Token & Model Cost Efficiency (Retaining Core Safety)
+
+Safety gates never drop, but token burn can stay low by enforcing six discipline rules:
+
+1. **Lazy-Load References via `MANDATORY:` Pointers:** Keep `SKILL.md` concise and point workers only to the specific `references/*.md` files required by their active phase. Never paste full SOPs or unrelated playbooks into every worker brief.
+2. **Single Cross-Model QA Rule:** When >= 2 models are available, Model A authors or deploys and Model B runs **one** independent read-only QA audit (`verify_atomic_branch.sh --require-cross-model-qa --author-model <model>`). Avoid redundant same-model + cross-model double-QA on normal commits; reserve dual-model QA for high-blast-radius irreversible production cutovers. When only one model is available or secondary quota is exhausted, fall back to Section 2 single-model independent QA.
+3. **Zero-Token Deterministic Pre-QA Gates:** Run and pass all local deterministic checks *before* waking Frontier QA so Frontier tokens are never spent catching syntax typos, broken links, or line-cap overflows:
+   - Shell syntax & lint: `bash -n <script>`, `shellcheck <script>`
+   - Skill reference integrity: `scripts/check_skill_refs.sh`
+   - Branch, secret, and handoff caps: `scripts/verify_atomic_branch.sh --check-handoff`
+   - Digest/artifact verification: `sha256sum`, test suites, config dry-runs
+4. **Diff-Only Incremental Re-QA:** After a `QA HOLD`, QA audits `git diff <old_sha>..<new_sha>`, the specific `B1..Bn` blocker fixes, and fresh check outputs rather than re-reading unchanged files across the entire branch.
+5. **Two-Plane Comms (`peer_msg.sh --compact`):** Use `scripts/peer_msg.sh read --compact --tail N` on `status/peer_comms.jsonl` for 1-line JSONL wakes and acks instead of scanning multi-thousand-line `AGENT_BUS.md` histories; link `status/evidence/<id>.log` paths and read raw logs only on demand.
+6. **Risk-Proportional Ceremony & Compact Batching:** Read-only analysis skips deploy ceremony; the 9-phase rollout discipline (`references/deployment-discipline.md`) runs **only** for state-changing infra/ops work. Combine tightly coupled small edits into one cohesive atomic branch instead of splitting trivial 2-line edits into separate QA cycles.

@@ -31,14 +31,17 @@ Next Handoff:
 ### 2.1 Coordinator / Orchestrator
 
 - **Core Duties:**
-  1. Run `scripts/coordinator_lease.sh status` before acting; `claim` (or `claim --takeover` for a stale lease) and `renew` while active. If the lease shows you were replaced, stand down or coordinate on the bus.
-  2. Partition work into collision-free lanes before spawning writers.
+  1. Run `scripts/coordinator_lease.sh status` before acting; `claim --model <model> --runtime <runtime>` (or `AO_MODEL` / `AO_RUNTIME`; `claim --takeover` only for a stale/dead lease — never `--takeover` a live healthy Primary Coordinator) and `renew` while active. If the lease shows you were replaced, stand down or coordinate on the bus.
+  2. Partition work into collision-free lanes before spawning writers or delegating to a Peer Model Cluster.
   3. Scale QA to the review load so verification doesn't queue.
   4. Keep turns short: delegate coding, deep reading, builds, and deploys; avoid becoming a serial bottleneck.
   5. Don't wait to do something that must be done in the project. If a lane is busy and another required slice doesn't depend on it, start that slice now with a separate agent. Don't invent optional work to fill the wait.
   6. Route raw diffs, exact paths, and test outputs directly to QA (never paraphrase away evidence).
   7. Merge only after QA's own `QA APPROVE <branch>@<sha12>` matches the branch HEAD and `verify_atomic_branch.sh` passes.
   8. Track usage when the runtime reports it and warn the user near limits (see `model-routing-and-scaling.md` section 5).
+- **Primary Coordinator vs. Peer Model Cluster:**
+  - **Primary Coordinator:** Single session holding `status/coordinator.lease` (`--model` + `--runtime`), owning cross-lane prioritization, merges to `main`, and user updates.
+  - **Peer Model Cluster:** An external model runtime delegated an isolated lane may spawn and manage its own internal subagents strictly inside its partitioned file/branch/worktree scope, then hand off concise `branch@SHA` `RESULT` entries + raw verification paths to the Primary Coordinator and QA. Peer clusters never merge to `main` or claim `--takeover` while Primary is live.
 - **Anti-Patterns:**
   - Two writers assigned to overlapping files or the same branch/worktree.
   - Implementing large patches inline while workers wait on you.
@@ -104,22 +107,44 @@ The Coordinator bridges parallel agent execution and the human user. Never go si
   1. Read modified files, plans, and local git diffs (`git diff`, `git log`, `git rev-parse`) to audit logic, architecture, edge cases, and the test/verification outputs posted by `dev-agent` and `deploy-agent`. Running test suites, linters, builds, Docker containers, or live probes is out of QA scope — if checks are missing or stale, issue `QA HOLD` directing the owning lane to run them and post output.
   2. Maintain zero-trust: never mark `APPROVE` from someone else's summary without observing the artifact or command output directly.
   3. Scan diffs, logs, and coordination artifacts for accidentally leaked secrets or credentials.
-  4. Post its own verdict, bound to the exact commit, from the branch's checkout:
+  4. Post its own verdict, bound to the exact commit (or plan digest), from the branch's checkout:
      ```bash
-     scripts/bus_append.sh --from qa-1 --to coordinator,dev-1 --type "QA APPROVE" \
+     scripts/bus_append.sh --from qa-1 --model <qa-model> --to coordinator,dev-1 --type "QA APPROVE" \
        --subject "parser error handling" --ref auto <<'EOF'
      - Verified dev-1 posted `pytest tests/parser` output (31 passed on HEAD)
      - Checked src/parser.py:40-72 (empty input path handled)
      EOF
      ```
-     `--ref auto` records `<branch>@<sha12>`. **`QA APPROVE`** lists verified files, checks run, and scope; **`QA HOLD`** numbers each blocking issue with `file:line`/log citations and fix criteria. Any later commit on the branch needs a fresh review.
+     `--ref auto` records `<branch>@<sha12>`. Pre-gate plan/deploy audits bind to `plan:<file>@<sha256-12>`. **`QA APPROVE`** MUST cite observed evidence (files/lines checked + posted check results), not just **`QA HOLD`**. **`QA HOLD`** uses numbered blockers (`B1`, `B2`...) with `file:line`/log citations and checkable fix criteria. Any later commit or plan edit needs a fresh review.
   5. For live deploys, react to `scripts/overwatch_watch.sh` events (`BUS:`, `SECRET?`, `CHECK-FAIL`) instead of assuming it can watch continuously; a subagent's turn ends.
   6. If a command is denied, say so in the verdict and verify from the evidence others posted. Never work around a permission denial.
 - **Anti-Patterns:**
   - Editing code, fixing typos, or restarting services directly (creates race conditions and hides systemic author/ops errors).
   - Running test suites, linters, builds, Docker containers, or live host probes yourself instead of directing `dev-agent` or `deploy-agent` via `QA HOLD`.
-  - Rubber-stamping an unrun test suite or partial diff.
+  - Rubber-stamping an unrun test suite or partial diff, or issuing `QA APPROVE` without citing observed evidence.
   - Approving by message to the coordinator instead of a ref-bound bus entry.
+
+### 2.6 Optional Docs Role (`docs-agent`)
+
+- **When to use:** Multi-phase operations or concurrent multi-branch sprints where documentation would otherwise drift behind runtime state.
+- **Core Duties:** Fold `docs_delta` entries from Facts Fences (`PHASE_PROGRESS.md`) into `HANDOFF.md`, runbooks, and schema docs at phase boundaries so documentation stays synchronized without blocking active `dev-agent` or `deploy-agent` lanes.
+
+### 2.7 Cross-Model QA Rule & Verdict Rigor
+
+- **Cross-Model QA Rule:** When >= 2 distinct model families/providers are available, Model A authors or deploys and Model B runs **one** independent read-only QA audit (`verify_atomic_branch.sh --require-cross-model-qa --author-model <model>`). Do not pay for redundant same-model + cross-model double-QA on routine commits; reserve dual-model QA for high-blast-radius irreversible production cutovers.
+- **Single-Model Fallback:** When only a single model is available, or secondary model quotas are exhausted, fall back cleanly to independent read-only QA on that model (strictly separated author vs QA instances) — never block or skip QA.
+- **Verdict Rigor:**
+  - **Numbered blockers:** Every `QA HOLD` or `VETO` numbers defects `B1`, `B2`, ... with exact `file:line` (or log line) and a concrete, checkable fix criterion.
+  - **Evidence on PASS as well as FAIL:** Every `QA APPROVE` cites the exact reviewed files/lines, posted command outputs, and ref (`<branch>@<sha12>` or `plan:<file>@<sha256-12>`).
+  - **Plan-bound pre-gates:** Pre-execution and pre-deploy approvals bind to `plan:<file>@<sha256-12>`; modifying the plan invalidates the pre-gate verdict.
+
+### 2.8 Escalation Ladder (`HOLD` / `VETO` / `REDIRECT`)
+
+| Signal | Authorized Emitter | Mandatory Effect |
+| --- | --- | --- |
+| **`HOLD`** | `qa-agent` only | Finish the current atomic step, **start nothing new**, and remediate numbered blockers `B1..Bn` before advancing or merging. |
+| **`VETO`** | `qa-agent` only | **Stop immediately** on active safety/mistarget/integrity hazard; leave the armed rollback in place (or execute rollback per contract) and emit a Facts Fence describing live state. |
+| **`REDIRECT`** | Coordinator only | Supersede an active lane's brief when scope, target ownership, or priorities change (`scripts/peer_msg.sh --type REDIRECT` or native messaging). |
 
 ---
 

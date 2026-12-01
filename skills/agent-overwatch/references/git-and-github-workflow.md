@@ -47,10 +47,13 @@ Never build five unrelated milestones on one giant branch and try to review/merg
 
 ### 1.3 Verdict-Bound Merge Gate
 
-- **QA writes its own verdict** on the bus with `scripts/bus_append.sh --type "QA APPROVE" --ref auto` (or `"QA HOLD"`), run from the branch checkout so the ref is `<branch>@<sha12>` (from a worktree with a shared bus: `--repo <worktree> --bus <main-checkout>/AGENT_BUS.md`). The body cites commands, outputs, and `file:line` evidence.
+- **QA writes its own verdict** on the bus with `scripts/bus_append.sh --type "QA APPROVE" --model <qa-model> --ref auto` (or `"QA HOLD"`), run from the branch checkout so the ref is `<branch>@<sha12>` (from a worktree with a shared bus: `--repo <worktree> --bus <main-checkout>/AGENT_BUS.md`). The body cites commands, outputs, and `file:line` evidence.
 - **The coordinator never writes or relays a verdict.** A coordinator entry saying "QA approved" does not count, and the gate ignores it (the author must contain `qa`).
 - **New commits invalidate an approval.** If the branch HEAD moves after `QA APPROVE`, QA must review the new SHA.
-- **Gate before merging:** run `scripts/verify_atomic_branch.sh`. It checks the latest verdict for this branch, requires `QA APPROVE` with a SHA matching HEAD, and secret-scans the lines added by every commit since the merge base. With no matching verdict it fails.
+- **Gate before merging:** run `scripts/verify_atomic_branch.sh`:
+  - Checks the latest verdict for this branch, requires `QA APPROVE` with a SHA matching HEAD, and secret-scans the lines added by every commit since the merge base.
+  - **`--require-cross-model-qa --author-model <model>`:** Fails if QA's `[model=...]` family matches the author's model (resolved from `--author-model`, a branch-scoped `RESULT` `[model=...]` header, or `status/coordinator.lease` `model=`). If either model is unknown, emits `[WARN]` (single-model fallback) instead of blocking.
+  - **`--check-handoff`:** Enforces deterministic `HANDOFF.md` caps (auto-enabled when `HANDOFF.md` is in the branch diff): **WARN** if `> 150` lines; **FAIL** if `> 160` lines or any non-table line / pipe-delimited table cell (`^[[:space:]]*\|`) exceeds `200` chars.
 - **`--allow-external-qa`** skips the verdict requirement with a warning. Use it only when QA is recorded somewhere else on purpose (for example an approved PR review), and say so in the merge message. `--allow-bus-only` is a deprecated alias.
 
 ---
@@ -124,3 +127,26 @@ Before proposing changes, `research-agent` or `dev-agent` MUST read and follow:
 1. Do all exploration, coding, local tests, and `qa-agent` audit locally on an atomic branch (or local clone of the user's fork).
 2. Present the exact proposed PR title, body (conforming to the upstream template), diff summary, test evidence, and target repo/branch to the user.
 3. Wait for explicit user approval before running `gh issue create`, `git push`, or `gh pr create`.
+
+---
+
+## 5. Data-Only Auto-Merge Allowlist & Secret History-Scrubbing
+
+### 5.1 Data-Only Auto-Merge Allowlist
+
+- Automated merges without manual human review are permitted **only** for explicitly allowlisted data-only directories (e.g., `data/snapshots/` or policy-approved generated feeds) where every file is validated deterministically by schema/checksum checks.
+- Any branch touching code, shell scripts, CI workflows, configs, skills, or documentation **MUST NOT** auto-merge and requires full `QA APPROVE` + human/coordinator merge sign-off.
+
+### 5.2 Secret History-Scrubbing (`git filter-repo`)
+
+Because `verify_atomic_branch.sh` scans every commit in `merge-base..HEAD`, deleting a leaked credential in a follow-up commit does **not** clear the secret gate or remove exposure from Git history. Remediate in strict order:
+
+1. **Rotate the exposed secret FIRST:** Revoke/regenerate the API key, token, password, or private key immediately at the provider—assume any pushed commit is permanently compromised.
+2. **Scrub commit history with `git filter-repo`:**
+   ```bash
+   # Remove an accidentally committed secret file across all history:
+   git filter-repo --invert-paths --path path/to/leaked.env
+   # Or replace matched secret literals using a private expressions file (never committed):
+   git filter-repo --replace-text /tmp/scrub-expressions.txt
+   ```
+3. **Re-verify & coordinate force-push:** Run `scripts/verify_atomic_branch.sh` to confirm zero remaining secret hits, notify all parallel lanes/worktrees before running `git push --force-with-lease`, and have active worktrees rebase or re-clone from the scrubbed branch.
