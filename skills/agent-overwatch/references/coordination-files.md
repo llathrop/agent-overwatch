@@ -205,7 +205,7 @@ workspace/
 
 ## 7. Optional Skill Dependencies (`requires.txt`) & Handoff Registry
 
-- **Skill `requires.txt` convention (optional):** A skill folder or project workspace may declare required CLI binaries, sibling skills, or minimum tool versions in `requires.txt` (one entry per line, `#` for comments) so workers verify prerequisites cleanly before execution.
+- **Skill `requires.txt` convention (optional):** A skill folder or project workspace may declare required **CLI binary names** in `requires.txt` (one binary per line, `#` for comments), which `install.sh` checks via `command -v` when installing skill targets. Runtime `Step 0` sibling-skill lookup and version specifiers remain a future enhancement tracked on GitHub Issue `#22` (item 19).
 - **Handoff Registry & `skills_used` metadata (optional):**
   - `HANDOFF.md` may carry a compact `**Skills Used:**` metadata line (or YAML front-matter `skills_used: [...]`) listing active skills/versions so resuming sessions load the exact workflow rules immediately.
   - In multi-stream workspaces, maintain an optional `status/handoff_registry.md` table mapping active `HANDOFF.md` / `PHASE_PROGRESS.md` paths to their owning lane, branch, and last-updated timestamp.

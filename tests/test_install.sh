@@ -134,6 +134,14 @@ for f in .claude/skills/agent-overwatch/SKILL.md .claude/agents/qa-agent.md \
          .github/ISSUE_TEMPLATE/atomic_task.md AGENTS.md GEMINI.md .agent-overwatch-manifest; do
   check "installed $f" test -f "$WS/$f"
 done
+for sf in scripts/peer_msg.sh scripts/check_skill_refs.sh \
+          references/deployment-discipline.md templates/PHASE_PROGRESS.template.md; do
+  check "installed claude skill file $sf" test -f "$WS/.claude/skills/agent-overwatch/$sf"
+  check "installed codex/antigravity skill file $sf" test -f "$WS/.agents/skills/agent-overwatch/$sf"
+done
+for sbin in scripts/peer_msg.sh scripts/check_skill_refs.sh; do
+  check "installed skill script is executable: $sbin" test -x "$WS/.claude/skills/agent-overwatch/$sbin"
+done
 check "existing CLAUDE.md content kept" grep -q "Keep this line." "$WS/CLAUDE.md"
 check "workspace block has the conditional branch rule" grep -q "In git repos with a shared" "$WS/CLAUDE.md"
 check "workspace block has no unconditional main rule" bash -c '! grep -q "Never commit directly" "$1"' _ "$WS/CLAUDE.md"
@@ -239,6 +247,10 @@ H="$(new_home)"; WS="$TMP/ws-link"
 check "install --claude --codex --antigravity --gemini --link" run --claude --codex --antigravity --gemini --workspace "$WS" --link
 check "skill dir is a symlink" test -L "$WS/.claude/skills/agent-overwatch"
 check "skill symlink resolves" test -f "$WS/.claude/skills/agent-overwatch/SKILL.md"
+for sf in scripts/peer_msg.sh scripts/check_skill_refs.sh \
+          references/deployment-discipline.md templates/PHASE_PROGRESS.template.md; do
+  check "linked skill file resolves: $sf" test -f "$WS/.claude/skills/agent-overwatch/$sf"
+done
 check "agent is a symlink into dist/claude" bash -c '[[ "$(readlink "$1")" == "$2/dist/claude/agents/qa-agent.md" ]]' _ "$WS/.claude/agents/qa-agent.md" "$REPO"
 check "codex agent symlink resolves" test -f "$WS/.codex/agents/qa-agent.toml"
 check "gemini command is a symlink" test -L "$WS/.gemini/commands/agent-overwatch.toml"
@@ -253,6 +265,43 @@ check "skill dir is a symlink again" test -L "$WS/.claude/skills/agent-overwatch
 check "uninstall link install" run --uninstall --workspace "$WS"
 check "link workspace is empty after uninstall" empty_dir "$WS"
 check "uninstall did not delete clone files" test -f "$REPO/skills/agent-overwatch/SKILL.md" -a -f "$REPO/dist/claude/agents/qa-agent.md"
+
+echo "# optional requires.txt skill dependency check"
+H="$(new_home)"; WS_REQ="$TMP/ws-requires"; mkdir -p "$WS_REQ"
+cat > "$REPO/skills/agent-overwatch/requires.txt" <<'EOF'
+# Required CLI tools
+
+bash  # POSIX/Bash shell
+  git
+EOF
+check "requires.txt with existing tools passes cleanly" run --claude --workspace "$WS_REQ" --dry-run
+check "requires.txt reports satisfied prerequisites" grep -q "Skill prerequisites satisfied" "$TMP/last.log"
+check "requires.txt emits no missing warning when satisfied" bash -c '! grep -q "Missing skill dependency" "$1"' _ "$TMP/last.log"
+cat > "$REPO/skills/agent-overwatch/requires.txt" <<'EOF'
+bash
+definitely_missing_ao_tool_xyz # intentionally absent
+EOF
+check "requires.txt with missing binary warns cleanly on install" run --claude --workspace "$WS_REQ"
+check "requires.txt names missing binary" grep -q "definitely_missing_ao_tool_xyz" "$TMP/last.log"
+check "requires.txt missing binary warns with [WARN]" grep -q "\[WARN\] Missing skill dependency" "$TMP/last.log"
+check "--check-build unaffected by requires.txt" "$INSTALL" --check-build
+printf '# comment only\n\n   # indented comment\n' > "$REPO/skills/agent-overwatch/requires.txt"
+check "empty/comment-only requires.txt installs cleanly" run --claude --workspace "$WS_REQ" --dry-run
+check "empty/comment-only requires.txt emits neither [OK] nor [WARN]" bash -c '! grep -qE "Skill prerequisites satisfied|Missing skill dependency" "$1"' _ "$TMP/last.log"
+printf 'bash\r\n  git # inline\r\n' > "$REPO/skills/agent-overwatch/requires.txt"
+check "CRLF requires.txt installs cleanly" run --claude --workspace "$WS_REQ" --dry-run
+check "CRLF requires.txt emits [OK]" grep -q "Skill prerequisites satisfied" "$TMP/last.log"
+check "CRLF requires.txt emits zero [WARN]" bash -c '! grep -q "Missing skill dependency" "$1"' _ "$TMP/last.log"
+WS_REQ_DRY="$TMP/ws-requires-dry"; mkdir -p "$WS_REQ_DRY"
+printf 'definitely_missing_ao_tool_xyz\n' > "$REPO/skills/agent-overwatch/requires.txt"
+check "--dry-run with missing binary exits 0" run --claude --workspace "$WS_REQ_DRY" --dry-run
+check "--dry-run with missing binary warns with [WARN]" grep -q "\[WARN\] Missing skill dependency" "$TMP/last.log"
+check "--dry-run with missing binary names tool" grep -q "definitely_missing_ao_tool_xyz" "$TMP/last.log"
+check "--dry-run with missing binary leaves workspace empty" empty_dir "$WS_REQ_DRY"
+WS_REQ_CUR="$TMP/ws-requires-cursor"; mkdir -p "$WS_REQ_CUR"
+check "--cursor-only skips check_skill_requires even with missing tool" run --cursor --workspace "$WS_REQ_CUR"
+check "--cursor-only emits no [OK] or [WARN] from requires.txt" bash -c '! grep -qE "Skill prerequisites satisfied|Missing skill dependency" "$1"' _ "$TMP/last.log"
+rm -f "$REPO/skills/agent-overwatch/requires.txt"
 
 echo "# stale dist/ blocks --link"
 printf '\nSTALE-CANARY\n' >> "$REPO/agents/qa-agent.md"

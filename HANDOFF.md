@@ -1,52 +1,49 @@
 # HANDOFF — Agent Overwatch
 
-> Size caps: keep each bullet ≤ 200 chars and the file ≤ ~150 lines; detail goes to local AGENT_BUS.md (appended with `bus_append.sh`).
+> Caps: <=150 lines (fail >160), <=200 chars per line or table cell. Detail goes to local `AGENT_BUS.md` (`scripts/bus_append.sh`) and `status/evidence/`.
 
-## 1. Purpose
+## 1. System / Architecture Summary
 
-A cross-platform multi-agent workflow skill: parallel lanes, independent QA, atomic branches, HANDOFF/AGENT_BUS coordination. Ships agent roles, scripts, an installer and a Claude Code plugin.
+Cross-platform multi-agent workflow skill: parallel lanes, mandatory independent read-only QA, atomic Git/GitHub branching, Two-Plane comms, and phase-gated deploy discipline.
 
-## 2. Current State (2026-11-16 05:05 UTC)
+- **Root files:** `README.md`, `install.sh` (`--build`, `--check-build`, `--link`, `--uninstall`, `requires.txt` check), `plugin.json`, `.claude-plugin/{plugin,marketplace}.json`, `.gitignore`.
+- **Roles & Dist:** `agents/{qa,dev,deploy,research}-agent.md` -> `dist/{claude,antigravity,codex}/agents/` (via `./install.sh --build`).
+- **Skill (`skills/agent-overwatch/`):** `SKILL.md`, 5 `references/` (`agent-roles`, `coordination-files`, `deployment-discipline`, `git-and-github-workflow`, `model-routing-and-scaling`).
+- **Templates (5):** `HANDOFF`, `SUBDIR_HANDOFF`, `AGENT_BUS`, `QA_CHECKLIST`, `PHASE_PROGRESS`.
+- **Scripts (7):** `bus_append`, `check_skill_refs`, `coordinator_lease`, `init_workspace`, `overwatch_watch`, `peer_msg`, `verify_atomic_branch`.
+- **Local coordination (git-ignored):** `AGENT_BUS.md`, `status/peer_comms.jsonl`, `status/evidence/`, `status/coordinator.lease`, `.overwatch/watch.state`.
 
-- Remote: https://github.com/llathrop/agent-overwatch (`main`; see `git log -1` for current HEAD).
-- Host suites pass (`./install.sh --check-build` OK): `tests/test_verify_and_bus.sh` 48/0, `tests/test_watch_and_lease.sh` 124/0, `tests/test_install.sh` 133/0.
-- Process gap on record: PR #2 merged 2026-11-15 23:38 UTC with no bus QA verdict. The branch-bound gate (PR #6) now blocks this.
+## 2. Current State (as of 2026-12-01 01:52 UTC)
 
-## 3. Landed Batches — what merged
+- **Remote:** `https://github.com/llathrop/agent-overwatch` (`main`; see `git log -1` for current HEAD).
+- **Release state:** `#23` done; `#22` core ready on `feat/agents-installer-sync` (PRs `#27`/`#28` merged; Lane C pending; `#22` item 19 `Step 0` sibling lookup + version/skill `requires.txt` open).
+- **Static & build checks:** `./install.sh --check-build` OK; `check_skill_refs.sh` PASS (5/5); `bash -n` & `shellcheck` PASS on `install.sh`, `scripts/*.sh`, `tests/*.sh`.
+- **Test suites (512/0 total):** `test_verify_and_bus.sh` 77/0; `test_watch_and_lease.sh` 165/0; `test_peer_comms.sh` 115/0; `test_install.sh` 155/0.
 
-| PR | Merge / Branch @ QA'd sha | Delivered |
+## 3. Recently Completed (`#22` & `#23` + Prior Batches)
+
+| Batch / PR | Branch / Commit | Delivered |
 |---|---|---|
-| #3 | `docs/budget-and-lessons@2f49d76c46f2` | "Don't defer independent work" rule; usage warnings only with numbers; QA writes own `branch@sha` verdicts; lease/takeover |
-| #4 | `feat/watch-and-lease@de7f996acbb3` | `overwatch_watch.sh`, `coordinator_lease.sh` (O_EXCL fallback), union-merged bus, HANDOFF caps |
-| #5 | `feat/installer-link-plugin@cfbeccfa8b4d` | `--link`, `--build` to `dist/`, `--uninstall`, contained manifests, `.claude-plugin/` marketplace, Codex paths fixed |
-| #6 | `fix/verify-gate@1395e692f9e5` | Branch-bound `QA APPROVE <branch>@<sha>` gate, branch history secret scan, `bus_append.sh` |
-| #7 | `fix/lease-flock-timeout@564dacc2e9a0` | Bounded lease lock wait in `coordinator_lease.sh` |
-| #8–#11 | `0fbf4cd`, `caa77ea`, `b20e6f0`, `72da802` | Review-batch handoff (#8), tool-neutral core (#9), bus sync (#10), `AGENT_BUS.md` local/git-ignored (`HANDOFF.md` tracked, #11) |
-| #14 | `597ccb2` (`fix/lease-wait-cap@93a90c6e21e3`) | Capped `AO_LEASE_LOCK_WAIT` at `3600`s (overflow-safe) and ignored `status/coordinator.lease*` |
-| #15 | `0214911` (`feat/verify-antigravity-adapter@2713d30bff94`) | Verified Antigravity `tools:` in `install.sh` / `dist/antigravity/agents/*.md`, read-only QA/research tools, `--link` note & docs |
-| #16 | `4cabec5` (`docs/handoff-sync@7306a1f230ee`) | Synced HANDOFF through PR #15 and codified QA logic/direction-only boundary (QA reviews diffs & posted evidence; never runs tests/probes) |
-| #19 | `feat/authorize-model-tiering@bd1f6e3a7cd0` | Explicit user authorization for per-subagent model tiering + global `--link` pointer refresh |
-| #20 | `docs/handoff-merge-rule` (merge pending) | Eliminate circular `HANDOFF.md` merge branches & omit hardcoded `main` SHAs |
+| `#3`–`#21` | `main` history | Atomic gate (`verify_atomic_branch.sh`), `bus_append.sh`, `coordinator_lease.sh`, `overwatch_watch.sh`, `--link`/`--build`, Antigravity `tools:` |
+| `#16`–`#21` | `main` history | QA logic/direction-only boundary, per-subagent model tiering authorization, no circular `HANDOFF.md` merge branches |
+| `#24` / PR `#27` | `7296e28` (`feat/peer-comms-and-hardening`) | Two-Plane `peer_msg.sh` (`status/peer_comms.jsonl` & `--tmp` 0700/0600, awk fallback), `bus_append.sh --model` & rollback |
+| `#24` / PR `#27` | `7296e28` (`feat/peer-comms-and-hardening`) | `coordinator_lease.sh --model`/`--runtime`; `overwatch_watch.sh --peer-comms`, streak, redaction; `--require-cross-model-qa` & `--check-handoff` |
+| `#25` / PR `#28` | `9c2ccb8` (`feat/phase-discipline-cross-model-efficiency`) | `deployment-discipline.md` (9-phase pipeline, 4-part contract, target locks, Facts Fences), `PHASE_PROGRESS.template.md` |
+| `#25` / PR `#28` | `9c2ccb8` (`feat/phase-discipline-cross-model-efficiency`) | `check_skill_refs.sh`, cross-model QA, Graceful Fallback, zero-token gates, diff-only Re-QA, `test_watch_and_lease.sh:498` |
+| `Part of #22; Closes #23, #26` | `feat/agents-installer-sync` | Updated `agents/*` + rebuilt `dist/`; `install.sh` `requires.txt` check; `tests/test_install.sh`; `HANDOFF.md` sync |
 
-- QA HOLDs caught before merge: bash 3.2 breakage (×3), lock races without flock, manifest paths escaping target, spoofed verdict headers, stale locks, omitted Antigravity `tools:`.
-- Environment notes: this host's `mkdir` is uutils 0.10.0 (not atomic under races); BusyBox `flock` lacks `-w`.
+## 4. Key Conventions & Portability Notes
 
-## 4. Repository Layout (main)
+- **Two-Plane Comms:** Control plane uses native messaging or `peer_msg.sh --compact`; audit plane uses `bus_append.sh --model --ref auto` + `status/evidence/<id>.log`.
+- **Zero-Token Gates:** Run `bash -n`, `shellcheck`, `check_skill_refs.sh`, `verify_atomic_branch.sh --check-handoff`, `--check-build`, and tests before waking QA.
+- **Diff-Only Re-QA:** After `QA HOLD`, QA audits `old_sha..HEAD` and numbered `B1..Bn` fixes only without re-reading unchanged files.
+- **Model Routing & Graceful Fallback:** Use Economy/Standard/Frontier (`--require-cross-model-qa`) when available; fall back to default/inherited model if restricted.
+- **Portability:** Pure Bash 3.2+ (`no declare -A`, `mapfile`, `${v,,}`, `&>>`). Host notes: uutils 0.10.0 `mkdir` non-atomic; BusyBox `flock` lacks `-w`.
+- **Docker compatibility tests:** Pass `--network none` for `bash:3.2` container tests so ephemeral `veth`/bridge interfaces do not flap.
+- **Escalation & Hygiene:** `HOLD`/`VETO` (`qa-agent` only), `REDIRECT` (Coordinator only). Keep `HANDOFF.md` in work branches; omit future `main` SHAs.
 
-- Root: `README.md`, `install.sh`, `plugin.json` (Antigravity), `.claude-plugin/{plugin,marketplace}.json`, `.gitignore`, `HANDOFF.md` (`AGENT_BUS.md` is local/git-ignored, not tracked).
-- `agents/*.md` (4) → `dist/{claude,antigravity,codex}/agents/` (generated by `./install.sh --build`; commit after agent edits).
-- `skills/agent-overwatch/`: `SKILL.md`, `references/` (4), `templates/` (4), `scripts/` (`bus_append`, `coordinator_lease`, `init_workspace`, `overwatch_watch`, `verify_atomic_branch`).
-- `examples/` (tool setups, GitHub templates); `tests/` (`test_install.sh`, `test_verify_and_bus.sh`, `test_watch_and_lease.sh`).
-- `HANDOFF.md` and local `AGENT_BUS.md` are this repo's own dev log; they are not installed.
+## 5. Ordered Next Steps
 
-## 5. Next Steps
-
-1. Optional: set a `version` in `.claude-plugin/plugin.json` once releases are tagged (currently each commit counts as an update).
-2. Compatibility test note: pass `--network none` when running `docker run ... bash:3.2` tests so ephemeral `veth`/bridge interfaces don't flap on `docker0`.
-
-## 6. Repo Conventions
-
-- Never commit secrets; `bus_append.sh` refuses them, and the verifier scans branch history.
-- One short-lived branch per lane; QA is logic/direction-only (never runs tests/probes; directs dev/deploy via `QA HOLD`) and posts `QA APPROVE <branch>@<sha12>`; PR cites it.
-- `HANDOFF.md` updates ride inside the work branch (no circular handoff-only branches; post-merge tweaks may stay uncommitted until next work).
-- Coordinator: check `coordinator_lease.sh status` before acting; take over only with `--takeover`.
+1. Complete `#22` item 19 follow-up: runtime `Step 0` sibling-skill lookup + version/skill `requires.txt` semantics.
+2. Implement `#29`: formalize `peer-bus` vs `spawned-cli` cross-model modes, peer availability tracking, and cutout watchdog.
+3. Optional: run `./install.sh --antigravity --claude --global --link --force` to refresh agent prompt symlinks, and set release `version` in `.claude-plugin/plugin.json` when tagging.

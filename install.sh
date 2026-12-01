@@ -788,6 +788,39 @@ echo "  Manifest: $MANIFEST"
 echo "================================================================="
 
 SKILL_SRC="$REPO_ROOT/skills/$SKILL_NAME"
+
+# check_skill_requires SKILL_DIR: verify optional requires.txt CLI binaries.
+# Pure Bash 3.2+ (no declare -A, no mapfile, no ${v,,}).
+check_skill_requires() {
+  local skill_dir="$1" req_file line tool checked=0
+  local -a missing=()
+  req_file="$skill_dir/requires.txt"
+  [[ -f "$req_file" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    line="${line%%#*}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [[ -n "$line" ]] || continue
+    tool="${line%%[[:space:]]*}"
+    [[ -n "$tool" ]] || continue
+    checked=$((checked + 1))
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      missing+=("$tool")
+    fi
+  done < "$req_file"
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    for tool in "${missing[@]}"; do
+      echo "[WARN] Missing skill dependency from $SKILL_NAME/requires.txt: $tool" >&2
+    done
+  elif [[ "$checked" -gt 0 ]]; then
+    echo "[OK] Skill prerequisites satisfied ($checked checked from $SKILL_NAME/requires.txt)"
+  fi
+}
+
+if is_selected antigravity || is_selected claude || is_selected codex; then
+  check_skill_requires "$SKILL_SRC"
+fi
 if [[ "$IS_GLOBAL" == false ]]; then
   [[ "$DRY_RUN" == true ]] || mkdir -p "$ROOT"
 fi
