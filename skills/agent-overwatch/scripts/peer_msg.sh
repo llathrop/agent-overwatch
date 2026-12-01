@@ -223,12 +223,12 @@ validate_tmp_root() {
     refuse "Refusing: PEER_MSG_TMP_ROOT parent $root_parent is not owned by current user or root"
   fi
 
-  p_mode="$(stat -c '%a' -- "$phys_parent" 2>/dev/null || stat -f '%Lp' -- "$phys_parent" 2>/dev/null || echo "")"
+  p_mode="$(stat -c '%a' -- "$phys_parent" 2>/dev/null || stat -f '%Mp%Lp' -- "$phys_parent" 2>/dev/null || echo "")"
   if [[ -z "$p_mode" || ! "$p_mode" =~ ^[0-7]+$ ]]; then
     refuse "Refusing: cannot verify permissions of PEER_MSG_TMP_ROOT parent: $root_parent"
   fi
   mode_num=$((8#$p_mode))
-  if (( (mode_num & 8#022) != 0 && (mode_num & 8#1000) == 0 )); then
+  if (( (mode_num & 8#022) != 0 )) && [[ ! -k "$phys_parent" ]]; then
     refuse "Refusing: PEER_MSG_TMP_ROOT parent $root_parent is group/world-writable without sticky bit (mode $p_mode)"
   fi
 }

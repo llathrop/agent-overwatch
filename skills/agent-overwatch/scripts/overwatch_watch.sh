@@ -869,6 +869,8 @@ END {
       age_min = (diff <= 0) ? 0 : int(diff / 60)
       if (age_min < tout) continue
       answered = 0
+      rfrom = rec_from[i]
+      gsub(/^[ \t]+|[ \t]+$/, "", rfrom)
       rref = rec_ref[i]
       gsub(/^[ \t]+|[ \t]+$/, "", rref)
       for (j = i + 1; j <= rn; j++) {
@@ -876,12 +878,14 @@ END {
         if (at != "ACK" && at != "STATUS" && at != "QA_VERDICT" && at != "RESULT") continue
         af = rec_from[j]
         gsub(/^[ \t]+|[ \t]+$/, "", af)
+        in_to = 0
         for (ti = 1; ti <= rec_to_n[i]; ti++) {
           tel = rec_to_el[i, ti]
           gsub(/^[ \t]+|[ \t]+$/, "", tel)
-          if (tel != "" && af == tel) { answered = 1; break }
+          if (tel != "" && af == tel) { in_to = 1; break }
         }
-        if (answered) break
+        if (af != "" && af == rfrom && !in_to) continue
+        if (in_to) { answered = 1; break }
         if (rid != "" && index(rec_sum[j], rid) > 0) { answered = 1; break }
         aref = rec_ref[j]
         gsub(/^[ \t]+|[ \t]+$/, "", aref)
@@ -1096,6 +1100,7 @@ for i, r in enumerate(recs):
     if age_min < timeout_min:
         continue
     answered = False
+    rfrom = r["from"].strip()
     to_set = set(r["to_list"])
     rref = r["ref"].strip()
     for j in range(i + 1, len(recs)):
@@ -1103,6 +1108,8 @@ for i, r in enumerate(recs):
         if a["type"] not in ANS_TYPES:
             continue
         afrom = a["from"].strip()
+        if afrom and afrom == rfrom and afrom not in to_set:
+            continue
         if afrom in to_set:
             answered = True
             break

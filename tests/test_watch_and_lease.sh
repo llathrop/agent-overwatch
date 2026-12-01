@@ -642,6 +642,8 @@ cat > "$WDP2" <<EOF
 {"ts":"2026-12-01T11:16:00Z","id":"msg-qa-unrelated","from":"dev-1","model":"","to":["qa-target"],"type":"QA_REQ","ref":"feat/mine@1234abcd","summary":"needs specific qa","evidence_ref":""}
 {"ts":"2026-12-01T11:20:00Z","id":"msg-sec","from":"dev-1","model":"","to":["${FAKE_GH}"],"type":"QA_REQ","ref":"","summary":"secret to","evidence_ref":""}
 {"ts":"2026-12-01T11:21:00Z","id":"verdict-other-qa","from":"other-qa-bot","model":"","to":["dev-2"],"type":"QA_VERDICT","ref":"feat/other@deadbeef","summary":"approve unrelated pr","evidence_ref":""}
+{"ts":"2026-12-01T11:22:00Z","id":"msg-self-ping","from":"dev-1","model":"","to":["qa-target"],"type":"QA_REQ","ref":"","summary":"needs reply","evidence_ref":""}
+{"ts":"2026-12-01T11:23:00Z","id":"ping-self","from":"dev-1","model":"","to":["qa-target"],"type":"STATUS","ref":"","summary":"still waiting on msg-self-ping","evidence_ref":""}
 EOF
 
 NOPY_W="$TMP/nopy-watch"; mkdir -p "$NOPY_W"
@@ -664,6 +666,7 @@ run_unacked_checks() { # $1 = label, $2 = PATH, $3 = state file
   check "$lbl: qa-named responder with matching ref suppresses UNACKED" not_contains "$uout" "msg-qa-from"
   check "$lbl: STATUS mentioning BRIEF id suppresses UNACKED" not_contains "$uout" "msg-brief-id"
   check "$lbl: unrelated qa-named QA_VERDICT with different ref does NOT suppress UNACKED" contains "$uout" "UNACKED: msg-qa-unrelated to=qa-target age=44m (QA_REQ)"
+  check "$lbl: requester follow-up STATUS citing id does NOT suppress UNACKED" contains "$uout" "UNACKED: msg-self-ping to=qa-target age=38m (QA_REQ)"
   check "$lbl: UNACKED redacts secret in recipient" contains "$uout" "UNACKED: msg-sec to=<redacted: possible secret> age=40m (QA_REQ)"
   check "$lbl: UNACKED never leaks secret value" not_contains "$uout" "$FAKE_GH"
 }

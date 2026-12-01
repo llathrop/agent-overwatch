@@ -205,6 +205,38 @@ err="$(PEER_MSG_TMP_ROOT="$TMP/nonsticky-parent/ao" bash "$PM" send --from d --t
 check "non-sticky 0777 parent of PEER_MSG_TMP_ROOT refused (exit 2)" test "$rc" -eq 2
 PEER_MSG_TMP_ROOT="$TMP/sticky-parent/ao" bash "$PM" send --from d --to a --type STATUS --summary x --tmp --repo "$RREPO" >/dev/null; rc=$?
 check "sticky 1777 parent of PEER_MSG_TMP_ROOT allowed (exit 0)" test "$rc" -eq 0
+
+# Simulate BSD/macOS stat (no -c flag; -f '%Lp' omits sticky bit, -f '%Mp%Lp' includes it).
+mkdir -p "$TMP/bsdstat"
+REAL_STAT="$(command -v stat)"
+cat > "$TMP/bsdstat/stat" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "-c" ]]; then
+  exit 1
+fi
+if [[ "\${1:-}" == "-f" ]]; then
+  fmt="\${2:-}"; shift 2
+  [[ "\${1:-}" == "--" ]] && shift
+  case "\$fmt" in
+    '%u') exec "$REAL_STAT" -c '%u' -- "\$@" 2>/dev/null || exec "$REAL_STAT" -f '%u' -- "\$@" ;;
+    '%Su') exec "$REAL_STAT" -c '%U' -- "\$@" 2>/dev/null || exec "$REAL_STAT" -f '%Su' -- "\$@" ;;
+    '%Lp')
+      m="\$("$REAL_STAT" -c '%a' -- "\$@" 2>/dev/null || "$REAL_STAT" -f '%Lp' -- "\$@")"
+      printf '%s\n' "\${m: -3}"
+      exit 0
+      ;;
+    '%Mp%Lp') exec "$REAL_STAT" -c '%04a' -- "\$@" 2>/dev/null || exec "$REAL_STAT" -f '%Mp%Lp' -- "\$@" ;;
+  esac
+fi
+exec "$REAL_STAT" "\$@"
+EOF
+chmod +x "$TMP/bsdstat/stat"
+err="$(PATH="$TMP/bsdstat:$PATH" PEER_MSG_TMP_ROOT="$TMP/nonsticky-parent/ao2" bash "$PM" send --from d --to a --type STATUS --summary x --tmp --repo "$RREPO" 2>&1)"; rc=$?
+check "BSD stat fallback: non-sticky 0777 parent refused (exit 2)" test "$rc" -eq 2
+PATH="$TMP/bsdstat:$PATH" PEER_MSG_TMP_ROOT="$TMP/sticky-parent/ao2" bash "$PM" send --from d --to a --type STATUS --summary x --tmp --repo "$RREPO" >/dev/null; rc=$?
+check "BSD stat fallback: sticky 1777 parent allowed (exit 0)" test "$rc" -eq 0
+rm -rf "$TMP/bsdstat"
+
 chmod 700 "$TMP/nonsticky-parent" "$TMP/sticky-parent"
 rm -rf "$TMP/nonsticky-parent" "$TMP/sticky-parent"
 
