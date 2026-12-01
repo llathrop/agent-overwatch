@@ -52,8 +52,8 @@ Never build five unrelated milestones on one giant branch and try to review/merg
 - **New commits invalidate an approval.** If the branch HEAD moves after `QA APPROVE`, QA must review the new SHA.
 - **Gate before merging:** run `scripts/verify_atomic_branch.sh`:
   - Checks the latest verdict for this branch, requires `QA APPROVE` with a SHA matching HEAD, and secret-scans the lines added by every commit since the merge base.
-  - **`--require-cross-model-qa --author-model <model>`:** Enforces that the QA verdict's recorded model differs from the authoring model when cross-model QA is required.
-  - **`--check-handoff`:** Enforces deterministic `HANDOFF.md` line/cell size caps (auto-enabled whenever `HANDOFF.md` is modified in the branch).
+  - **`--require-cross-model-qa --author-model <model>`:** Fails if QA's `[model=...]` family matches the author's model (resolved from `--author-model`, a branch-scoped `RESULT` `[model=...]` header, or `status/coordinator.lease` `model=`). If either model is unknown, emits `[WARN]` (single-model fallback) instead of blocking.
+  - **`--check-handoff`:** Enforces deterministic `HANDOFF.md` caps (auto-enabled when `HANDOFF.md` is in the branch diff): **WARN** if `> 150` lines; **FAIL** if `> 160` lines or any non-table line / pipe-delimited table cell (`^[[:space:]]*\|`) exceeds `200` chars.
 - **`--allow-external-qa`** skips the verdict requirement with a warning. Use it only when QA is recorded somewhere else on purpose (for example an approved PR review), and say so in the merge message. `--allow-bus-only` is a deprecated alias.
 
 ---

@@ -7,7 +7,7 @@
 
 > **Purpose:** Single source of truth for repository state, workstream status, and inter-agent handoffs. New sessions read this first to orient quickly. Keep updated at milestones.
 
-> **Size caps:** keep each cell/bullet ≤ 200 chars; push detail to `AGENT_BUS.md` / `status/evidence/`; whole file ≤ ~150 lines.
+> **Size caps:** keep each non-table line / table cell ≤ 200 chars; push detail to `AGENT_BUS.md` / `status/evidence/`; whole file ≤ 150 lines (WARN >150, FAIL >160).
 
 ---
 

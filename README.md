@@ -99,7 +99,7 @@ Key coordination & verification scripts under `skills/agent-overwatch/scripts/`:
 - [init_workspace.sh](skills/agent-overwatch/scripts/init_workspace.sh): workspace scaffolding (`--subdir`, `--no-bus`, `--dry-run`, `--force`)
 - [verify_atomic_branch.sh](skills/agent-overwatch/scripts/verify_atomic_branch.sh): pre-merge branch, secret, `--require-cross-model-qa`, `--check-handoff`, and QA verdict gate
 - [check_skill_refs.sh](skills/agent-overwatch/scripts/check_skill_refs.sh): verifies `SKILL.md` Required References coverage and `MANDATORY:` pointers
-- `peer_msg.sh`: two-plane compact JSONL control-plane messaging (`status/peer_comms.jsonl` or `--tmp`)
+- [peer_msg.sh](skills/agent-overwatch/scripts/peer_msg.sh): two-plane compact JSONL control-plane messaging (`status/peer_comms.jsonl` or `--tmp`)
 - [bus_append.sh](skills/agent-overwatch/scripts/bus_append.sh), [coordinator_lease.sh](skills/agent-overwatch/scripts/coordinator_lease.sh), [overwatch_watch.sh](skills/agent-overwatch/scripts/overwatch_watch.sh): audit bus, coordinator lease, and live rollout watcher
 
 ## Portable Subagent Roles

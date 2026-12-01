@@ -24,7 +24,7 @@
 - [ ] **Zero-Token Pre-QA Gates Passed:** `dev-agent` posted clean outputs after final edit for syntax/lint (`bash -n`, `shellcheck`), `check_skill_refs.sh` (if skill edited), test suites, and `verify_atomic_branch.sh --check-handoff`.
 - [ ] **Logic & Hygiene:** Boundary/error paths handled cleanly; zero dead code, debug logs, or skipped/relaxed assertions.
 - [ ] **Secret Scan Clean:** `verify_atomic_branch.sh --repo . --base <target>` clean across final files AND every commit in `merge-base..HEAD` (a deleted secret still fails; rotate + `git filter-repo`).
-- [ ] **Docs & Handoff:** `HANDOFF.md` stays within size caps (<= 200 chars/bullet or cell, <= ~150 lines) and reflects changed behavior/flags.
+- [ ] **Docs & Handoff:** `HANDOFF.md` stays within size caps (<= 150 lines target; WARN >150, FAIL >160 lines or any line/table cell >200 chars) and reflects changed behavior/flags.
 
 ---
 

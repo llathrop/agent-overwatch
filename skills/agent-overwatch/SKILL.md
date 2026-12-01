@@ -70,7 +70,7 @@ A multi-agent operating model pairing **parallel collision-free execution** with
 | Native board / `send_message` | **Control Plane** | Supersedes file polling within the same runtime (`peer_msg.sh` bridges runtimes) |
 | `AGENT_BUS.md` / `QA_BUS.md` | **Audit Plane** | Local git-ignored ledger (never committed/pushed; use `--bus <path>` across worktrees); append via `scripts/bus_append.sh --model` |
 | `status/evidence/<id>.log` | **Audit Plane** | Raw test/deploy logs linked by path (`--evidence`), read only on demand |
-| `HANDOFF.md` | **Tracked State** | Living summary (<=200 chars/item, ~150 lines; optional `skills_used`); cross-machine state goes here |
+| `HANDOFF.md` | **Tracked State** | Living summary (<=200 chars/line or cell, <=150 lines, FAIL >160; optional `skills_used`); cross-machine state goes here |
 | `status/coordinator.lease` | **Lock** | `scripts/coordinator_lease.sh claim\|renew\|release\|status --model --runtime` |
 
 - **Coordinator Lease & Takeover:** Always check `coordinator_lease.sh status` before acting; `claim --takeover` (stale/dead leases only) posts `TAKEOVER`, and a returning session that finds itself replaced stands down or coordinates on the bus without resuming.
@@ -116,8 +116,8 @@ A multi-agent operating model pairing **parallel collision-free execution** with
 - **Scripts:**
   - [scripts/init_workspace.sh](./scripts/init_workspace.sh): scaffolds root or `--subdir` workspaces (`--no-bus`, `--dry-run`, `--force`)
   - [scripts/verify_atomic_branch.sh](./scripts/verify_atomic_branch.sh): pre-merge gate (branch isolation, per-commit secret scan, SHA-bound QA verdict, `--require-cross-model-qa`, `--author-model`, `--check-handoff`, `--allow-external-qa`)
-  - `scripts/peer_msg.sh`: two-plane JSONL control-plane messaging (`send|read|rotate`, `--file PATH | --tmp`, `--compact`, `--since`, `--tail`, `--to`, `--type`, `--evidence`)
+  - [scripts/peer_msg.sh](./scripts/peer_msg.sh): two-plane JSONL control-plane messaging (`send|read|rotate`, `--file PATH | --tmp`, `--compact`, `--since`, `--tail`, `--to`, `--type`, `--evidence`)
   - [scripts/check_skill_refs.sh](./scripts/check_skill_refs.sh): verifies `SKILL.md` Required References table, disk coverage, and `MANDATORY:` point-of-use pointers (`--skill-dir`)
-  - `scripts/bus_append.sh`: atomic, timestamped, secret-checked bus append (`--from --to --type --subject [--model] [--ref auto]`)
-  - `scripts/overwatch_watch.sh`: event watcher (`--once`, `--check 'CMD'`, `--allowlist`, `--peer-comms`, content-hash dedup, streak tracking, process-tree timeout)
-  - `scripts/coordinator_lease.sh`: coordinator lease (`claim|renew|release|status`, `--takeover`, `--ttl`, `--model`, `--runtime`)
+  - [scripts/bus_append.sh](./scripts/bus_append.sh): atomic, timestamped, secret-checked bus append (`--from --to --type --subject [--model] [--ref auto]`)
+  - [scripts/overwatch_watch.sh](./scripts/overwatch_watch.sh): event watcher (`--once`, `--check 'CMD'`, `--allowlist`, `--peer-comms`, content-hash dedup, streak tracking, process-tree timeout)
+  - [scripts/coordinator_lease.sh](./scripts/coordinator_lease.sh): coordinator lease (`claim|renew|release|status`, `--takeover`, `--ttl`, `--model`, `--runtime`)

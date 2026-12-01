@@ -35,14 +35,14 @@ scripts/peer_msg.sh send --from dev-1 --to qa-1,coordinator --type QA_REQ \
 scripts/peer_msg.sh send --from qa-1 --to coordinator --type QA_VERDICT \
   --summary "QA APPROVE feat/auth@1a2b3c4d5e6f" --tmp
 
-# Read compactly (never scan full AGENT_BUS.md for wakes)
+# Read compactly (never scan full AGENT_BUS.md for wakes; --to/--type or --to-filter/--type-filter)
 scripts/peer_msg.sh read [--file PATH | --tmp] [--repo DIR] [--since ID] [--tail N] [--to ROLE] [--type TYPE] [--compact]
 
-# Rotate old entries while keeping the newest N lines
+# Rotate old entries while keeping the newest N lines (default: 200)
 scripts/peer_msg.sh rotate [--file PATH | --tmp] [--repo DIR] [--keep N]
 ```
 
-Supported `--type` values: `BRIEF`, `CLAIM`, `STATUS`, `RESULT`, `QA_REQ`, `QA_VERDICT`, `ACK`, `HANDOFF`, `HOLD`, `VETO`, `REDIRECT`.
+Supported `--type` values: `BRIEF`, `CLAIM`, `STATUS`, `RESULT`, `QA_REQ`, `QA_VERDICT`, `ACK`, `HANDOFF`, `HOLD`, `VETO`, `REDIRECT`. Uses `python3` with a self-contained POSIX `awk` JSON parser fallback; `--tmp` enforces strict owner and `0700`/`0600` checks (refusing symlinks or group/world access); locking separates `${FILE}.flock` (never unlinked) from the `O_EXCL` fallback `${FILE}.excl.lock`.
 
 ---
 
@@ -75,7 +75,7 @@ Supported `--type` values: `BRIEF`, `CLAIM`, `STATUS`, `RESULT`, `QA_REQ`, `QA_V
 **Maintenance Rules:**
 - Update `HANDOFF.md` when starting/completing a milestone, changing branches, or shifting priorities, not on every trivial tool call.
 - Assign update ownership cleanly (usually the Coordinator or Lead) so parallel agents do not overwrite each other's `HANDOFF.md` edits.
-- **Size caps:** keep each table cell or bullet at 200 characters or fewer and the whole file around 150 lines. It is a current-state summary; history, evidence, and long explanations go to the bus, and `HANDOFF.md` points at them.
+- **Size caps:** keep each non-table line or pipe-delimited table cell at 200 characters or fewer and the whole file around 150 lines (`verify_atomic_branch.sh --check-handoff` — auto-run when `HANDOFF.md` is in diff — WARNs `> 150` lines and FAILs `> 160` lines or any line/cell `> 200` chars). History, evidence, and long explanations go to the bus/evidence logs, and `HANDOFF.md` points at them.
 - **Rate-limit pauses:** when a session pauses on a 429 or usage limit, it records running lanes, branch@SHA, pending verdicts, and the next step here so another session can resume.
 - **No circular handoff branches:** Update `HANDOFF.md` inside the work branch before QA review (or as the final step of a parallel batch), writing the entry as delivered or merge-pending without hardcoding `main`'s future merge SHA (`git log -1` provides `HEAD`). Never cut a separate branch just to record that a merge succeeded. Any minor post-merge bookkeeping edit to `HANDOFF.md` between a merge and the next real task may remain uncommitted until the next work branch, since no new functional work occurred and resuming agents do not need a commit solely to confirm the merge succeeded.
 
@@ -105,9 +105,10 @@ Other flags: `--model MODEL` (or `AO_MODEL`), `--ref BRANCH@SHA` to name a ref e
 ### 3.2 Message Format & Types
 
 ```markdown
-### [YYYY-MM-DD HH:MM:SS UTC] <from> -> <to> | <TYPE> [<branch>@<sha12>] <concise subject>
+### [YYYY-MM-DD HH:MM:SS UTC] <from> [model=<MODEL>] -> <to> | <TYPE> [<branch>@<sha12>] <concise subject>
 - <bullets with exact paths, line ranges, commit SHAs, or command output summaries>
 ```
+*(When `--model` / `AO_MODEL` is unset, `[model=<MODEL>]` is omitted.)*
 
 **QA verdict header (branch- and SHA-bound):**
 
@@ -138,7 +139,7 @@ Other flags: `--model MODEL` (or `AO_MODEL`), `--ref BRANCH@SHA` to name a ref e
 
 ### 3.4 The Bus Is Local, Not Committed
 
-`AGENT_BUS.md` is local agent coordination. It is listed in `.gitignore` (`init_workspace.sh` adds the entry) and is neither committed nor pushed, so it is not an audit trail in git and needs no merge rule. Branches never conflict on it.
+`AGENT_BUS.md`, `status/peer_comms.jsonl`, `status/peer_comms.jsonl.*`, `status/.peer_comms.jsonl.*`, and `status/evidence/` are local agent coordination (`init_workspace.sh` adds them to `.gitignore`; the repo `.gitignore` also ignores `status/*.flock`, `status/*.lock`, `status/*.tmp`, `status/coordinator.lease`, `status/.coordinator.lease.*`, and `.overwatch/watch.state`). None of them are committed or pushed, so branches never conflict on them.
 
 - With parallel worktrees, keep one bus in the primary checkout and pass `--bus <path>` to `bus_append.sh` from every lane.
 - `HANDOFF.md` is the tracked file. Anything another machine or a later session must know (state, decisions, next steps) goes there; cross-machine handoff goes through `HANDOFF.md`, never the bus.
@@ -157,9 +158,9 @@ scripts/coordinator_lease.sh release --id "$SESSION_ID"   # when handing off cle
 ```
 
 - **Every session checks `status` before acting** on the workspace (dispatching, merging, editing `HANDOFF.md`).
-- `claim` refuses while another id holds a non-expired lease. Never pass `--takeover` against a live, healthy Primary Coordinator; use `claim --takeover` only when the prior holder is stale or dead (this appends a `TAKEOVER` entry to the bus).
+- `claim` refuses while another id holds a non-expired lease. Never pass `--takeover` against a live, healthy Primary Coordinator; use `claim --takeover` only when the prior holder is stale or dead (this appends a `TAKEOVER` entry to the bus). When `--id` changes on takeover or expired-lease claim, stale `model`/`runtime` from the prior holder are cleared (preserved only when the same `--id` renews/re-claims).
 - **A returning session that sees itself replaced** (status exit 3) stands down, or posts on the bus and coordinates with the current holder. It does not resume merging or dispatching.
-- `scripts/overwatch_watch.sh` warns when the lease goes stale, rejects `--state` == `--bus`, deduplicates unchanged events via content hashing in `.overwatch/watch.state`, tracks per-check failure streaks, kills timed-out `--check` process trees cleanly, and supports optional `--peer-comms PATH` watching.
+- `scripts/overwatch_watch.sh` warns when the lease goes stale, refuses `--state` resolving to the same path as `--bus` or `--peer-comms`, deduplicates unchanged events via content hashing in `.overwatch/watch.state`, emits `CHECK-FAIL <n>: [streak=<k>]` (streak shown only when `streak > 1`), kills timed-out `--check` process trees (`--check-timeout`, default `60`s), redacts secret-matching `id`/fields in `LEASE` and `PEER:` lines, and supports optional `--peer-comms PATH` watching.
 
 ---
 
