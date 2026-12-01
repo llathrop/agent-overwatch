@@ -16,7 +16,7 @@ Cross-platform multi-agent workflow skill: parallel lanes, mandatory independent
 ## 2. Current State (as of 2026-12-01 01:52 UTC)
 
 - **Remote:** `https://github.com/llathrop/agent-overwatch` (`main`; see `git log -1` for current HEAD).
-- **Release state:** `#22` and `#23` Lanes A–C integrated via atomic PRs (`#27`, `#28`, and `feat/agents-installer-sync`).
+- **Release state:** `#23` done; `#22` core ready on `feat/agents-installer-sync` (PRs `#27`/`#28` merged; Lane C pending; `#22` item 19 `Step 0` sibling lookup + version/skill `requires.txt` open).
 - **Static & build checks:** `./install.sh --check-build` OK; `check_skill_refs.sh` PASS (5/5); `bash -n` & `shellcheck` PASS on `install.sh`, `scripts/*.sh`, `tests/*.sh`.
 - **Test suites (512/0 total):** `test_verify_and_bus.sh` 77/0; `test_watch_and_lease.sh` 165/0; `test_peer_comms.sh` 115/0; `test_install.sh` 155/0.
 
@@ -30,7 +30,7 @@ Cross-platform multi-agent workflow skill: parallel lanes, mandatory independent
 | `#24` / PR `#27` | `7296e28` (`feat/peer-comms-and-hardening`) | `coordinator_lease.sh --model`/`--runtime`; `overwatch_watch.sh --peer-comms`, streak, redaction; `--require-cross-model-qa` & `--check-handoff` |
 | `#25` / PR `#28` | `9c2ccb8` (`feat/phase-discipline-cross-model-efficiency`) | `deployment-discipline.md` (9-phase pipeline, 4-part contract, target locks, Facts Fences), `PHASE_PROGRESS.template.md` |
 | `#25` / PR `#28` | `9c2ccb8` (`feat/phase-discipline-cross-model-efficiency`) | `check_skill_refs.sh`, cross-model QA, Graceful Fallback, zero-token gates, diff-only Re-QA, `test_watch_and_lease.sh:498` |
-| `#26`, `#22`, `#23` | `feat/agents-installer-sync` | Updated `agents/{qa,dev,deploy,research}-agent.md` + rebuilt `dist/`; `install.sh` `requires.txt` check; `tests/test_install.sh`; `HANDOFF.md` sync |
+| `Part of #22; Closes #23, #26` | `feat/agents-installer-sync` | Updated `agents/*` + rebuilt `dist/`; `install.sh` `requires.txt` check; `tests/test_install.sh`; `HANDOFF.md` sync |
 
 ## 4. Key Conventions & Portability Notes
 
@@ -44,6 +44,6 @@ Cross-platform multi-agent workflow skill: parallel lanes, mandatory independent
 
 ## 5. Ordered Next Steps
 
-1. Optional: run `./install.sh --antigravity --claude --global --link --force` to refresh global agent prompt symlinks.
-2. Optional: set release `version` in `.claude-plugin/plugin.json` when tagging a release.
-3. No open `#22`/`#23` code tasks remain.
+1. Complete `#22` item 19 follow-up: runtime `Step 0` sibling-skill lookup + version/skill `requires.txt` semantics.
+2. Implement `#29`: formalize `peer-bus` vs `spawned-cli` cross-model modes, peer availability tracking, and cutout watchdog.
+3. Optional: run `./install.sh --antigravity --claude --global --link --force` to refresh agent prompt symlinks, and set release `version` in `.claude-plugin/plugin.json` when tagging.

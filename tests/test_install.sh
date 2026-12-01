@@ -285,7 +285,22 @@ check "requires.txt with missing binary warns cleanly on install" run --claude -
 check "requires.txt names missing binary" grep -q "definitely_missing_ao_tool_xyz" "$TMP/last.log"
 check "requires.txt missing binary warns with [WARN]" grep -q "\[WARN\] Missing skill dependency" "$TMP/last.log"
 check "--check-build unaffected by requires.txt" "$INSTALL" --check-build
-check "--uninstall unaffected by requires.txt" run --uninstall --workspace "$WS_REQ"
+printf '# comment only\n\n   # indented comment\n' > "$REPO/skills/agent-overwatch/requires.txt"
+check "empty/comment-only requires.txt installs cleanly" run --claude --workspace "$WS_REQ" --dry-run
+check "empty/comment-only requires.txt emits neither [OK] nor [WARN]" bash -c '! grep -qE "Skill prerequisites satisfied|Missing skill dependency" "$1"' _ "$TMP/last.log"
+printf 'bash\r\n  git # inline\r\n' > "$REPO/skills/agent-overwatch/requires.txt"
+check "CRLF requires.txt installs cleanly" run --claude --workspace "$WS_REQ" --dry-run
+check "CRLF requires.txt emits [OK]" grep -q "Skill prerequisites satisfied" "$TMP/last.log"
+check "CRLF requires.txt emits zero [WARN]" bash -c '! grep -q "Missing skill dependency" "$1"' _ "$TMP/last.log"
+WS_REQ_DRY="$TMP/ws-requires-dry"; mkdir -p "$WS_REQ_DRY"
+printf 'definitely_missing_ao_tool_xyz\n' > "$REPO/skills/agent-overwatch/requires.txt"
+check "--dry-run with missing binary exits 0" run --claude --workspace "$WS_REQ_DRY" --dry-run
+check "--dry-run with missing binary warns with [WARN]" grep -q "\[WARN\] Missing skill dependency" "$TMP/last.log"
+check "--dry-run with missing binary names tool" grep -q "definitely_missing_ao_tool_xyz" "$TMP/last.log"
+check "--dry-run with missing binary leaves workspace empty" empty_dir "$WS_REQ_DRY"
+WS_REQ_CUR="$TMP/ws-requires-cursor"; mkdir -p "$WS_REQ_CUR"
+check "--cursor-only skips check_skill_requires even with missing tool" run --cursor --workspace "$WS_REQ_CUR"
+check "--cursor-only emits no [OK] or [WARN] from requires.txt" bash -c '! grep -qE "Skill prerequisites satisfied|Missing skill dependency" "$1"' _ "$TMP/last.log"
 rm -f "$REPO/skills/agent-overwatch/requires.txt"
 
 echo "# stale dist/ blocks --link"

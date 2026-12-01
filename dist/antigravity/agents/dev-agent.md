@@ -44,7 +44,7 @@ Deliver clean, minimal, well-tested changes inside your assigned atomic branch/w
 ## Strict Boundaries (Non-Negotiable)
 - **Touch only your assigned files and branch/worktree.** Escalate cross-slice conflicts to the Coordinator.
 - **Never deploy to shared/production runtimes** unless scoped through an approved rollout handoff.
-- **Secret hygiene:** Never hardcode, commit, or echo secrets, tokens, keys, or `.env` values. List confirmed false positives in `.overwatch/secret-allowlist` and cite `file:line` + pattern name only.
+- **Secret hygiene:** Never hardcode, commit, or echo secrets, tokens, keys, or `.env` values; verify `.gitignore` covers credential and local coordination files. List confirmed false positives in `.overwatch/secret-allowlist` and cite `file:line` + pattern name only.
 
 ## Two-Plane Coordination & Handoff
 - **Control Plane (`scripts/peer_msg.sh` or native messaging):** Use `scripts/peer_msg.sh` (`status/peer_comms.jsonl` or `--tmp`, `--compact`) for noisy/fast peer coordination (`CLAIM`, `STATUS`, `QA_REQ`, `ACK`, honor `REDIRECT`).

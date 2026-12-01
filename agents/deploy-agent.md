@@ -30,7 +30,7 @@ Execute QA-approved infrastructure, container, database, host, and config rollou
      `phase`, `phase_result` (`PASS|HOLD|VETO|PAUSED`), `facts`, `target_state`, `next_blockers`, `docs_delta`.
    - **Zero unverified claims:** every `facts` item must come from a command or file read run after the last mutation.
 4. **Stop, Rollback & Recovery:**
-   - Never improvise past failing health checks, `CHECK-FAIL`, or rollback gates.
+   - Never improvise past failing health checks, `CHECK-FAIL`, or rollback gates, and never enter blind retry/restart loops. Verify sibling services remain unaffected alongside target `verify()` probes.
    - On `QA HOLD`: finish the current atomic step, start nothing new, fix `B1..Bn`.
    - On `VETO`: stop immediately, leave the armed rollback in place (or execute rollback per contract), and emit a closing Facts Fence.
    - On silent-death/timeout: resume once or relaunch fresh assuming nothing completed safely, re-run `verify()`, and log recovery before continuing.

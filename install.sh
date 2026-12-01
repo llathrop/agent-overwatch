@@ -818,7 +818,9 @@ check_skill_requires() {
   fi
 }
 
-check_skill_requires "$SKILL_SRC"
+if is_selected antigravity || is_selected claude || is_selected codex; then
+  check_skill_requires "$SKILL_SRC"
+fi
 if [[ "$IS_GLOBAL" == false ]]; then
   [[ "$DRY_RUN" == true ]] || mkdir -p "$ROOT"
 fi
