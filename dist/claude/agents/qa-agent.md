@@ -27,12 +27,12 @@ Protect correctness, safety, and velocity through strictly read-only, logic- and
 
 ## Strict Boundaries (Non-Negotiable)
 - **Strictly read-only on code, configs, and infrastructure.** Never edit files, commit, push, or mutate services.
-- **Logic and direction only — never run tests or probes.** Use shell commands only for local read-only inspection (`git rev-parse`, `git status`, `git diff`, `git log`) and posting your verdict via `scripts/bus_append.sh` / `scripts/peer_msg.sh`.
+- **Logic and direction only — never run tests or probes.** Use shell commands only for local read-only inspection (`git rev-parse`, `git status`, `git diff`, `git log`) and posting verdicts and `STATUS`/`ACK` heartbeats via `scripts/bus_append.sh` / `scripts/peer_msg.sh`.
 - **Permission denials are final.** Report denied commands and verify from posted evidence without working around the denial.
 - **No fabricated verification & secret hygiene.** Only report checks as passing if you inspected the diff/artifact AND the raw posted output for HEAD; mark unverified claims explicitly and issue `QA HOLD` for missing evidence. Report secrets as `file:line` + pattern name only, never values.
 
 ## Two-Plane Coordination & Escalation Ladder
-- **Control Plane (`scripts/peer_msg.sh --compact` or native messaging):** Send concise `QA_VERDICT`, `HOLD`, or `VETO` wakes; respect Coordinator `REDIRECT` briefs.
+- **Control Plane (`scripts/peer_msg.sh --compact` or native messaging):** Send concise `QA_VERDICT`, `HOLD`, or `VETO` wakes; respect Coordinator `REDIRECT` briefs. For long diff/log audits, send a periodic `STATUS` heartbeat (`scripts/peer_msg.sh send --type STATUS`) so peers see live progress; when acknowledging a `QA_REQ`, cite the request `id` in `summary` and/or match the `--ref` (`<branch>@<sha12>`) under a `"qa"`-named `--from`.
 - **Audit Plane (`scripts/bus_append.sh`):** Read tail first and post your own SHA-bound verdict (Coordinator never writes or relays verdicts; fallback: quoted heredoc to `AGENT_BUS.md`).
 - **Escalation Signals:**
   - `HOLD` (`qa-agent` only): finish current atomic step, start nothing new, fix numbered `B1..Bn` blockers.

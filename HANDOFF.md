@@ -11,14 +11,14 @@ Cross-platform multi-agent workflow skill: parallel lanes, mandatory independent
 - **Skill (`skills/agent-overwatch/`):** `SKILL.md`, 5 `references/` (`agent-roles`, `coordination-files`, `deployment-discipline`, `git-and-github-workflow`, `model-routing-and-scaling`).
 - **Templates (5):** `HANDOFF`, `SUBDIR_HANDOFF`, `AGENT_BUS`, `QA_CHECKLIST`, `PHASE_PROGRESS`.
 - **Scripts (7):** `bus_append`, `check_skill_refs`, `coordinator_lease`, `init_workspace`, `overwatch_watch`, `peer_msg`, `verify_atomic_branch`.
-- **Local coordination (git-ignored):** `AGENT_BUS.md`, `status/peer_comms.jsonl`, `status/evidence/`, `status/coordinator.lease`, `.overwatch/watch.state`.
+- **Local coordination (git-ignored):** `AGENT_BUS.md`, `status/peer_comms.jsonl`, `status/evidence/`, `status/coordinator.lease`, `.overwatch/*.state`.
 
-## 2. Current State (as of 2026-12-01 01:52 UTC)
+## 2. Current State (as of 2026-12-01 04:22 UTC)
 
 - **Remote:** `https://github.com/llathrop/agent-overwatch` (`main`; see `git log -1` for current HEAD).
-- **Release state:** `#23` done; `#22` core ready on `feat/agents-installer-sync` (PRs `#27`/`#28` merged; Lane C pending; `#22` item 19 `Step 0` sibling lookup + version/skill `requires.txt` open).
+- **Release state:** PRs `#27`, `#28`, `#30` (`2466969`), `#31` (`ee10fa9`) merged; PR 2 (`docs/peer-modes-and-user-updates`) advances `#29` (`Part of #29`; `#29` & `#22` item 19 open).
 - **Static & build checks:** `./install.sh --check-build` OK; `check_skill_refs.sh` PASS (5/5); `bash -n` & `shellcheck` PASS on `install.sh`, `scripts/*.sh`, `tests/*.sh`.
-- **Test suites (512/0 total):** `test_verify_and_bus.sh` 77/0; `test_watch_and_lease.sh` 165/0; `test_peer_comms.sh` 115/0; `test_install.sh` 155/0.
+- **Test suites (610/0 total):** `test_verify_and_bus.sh` 77/0; `test_watch_and_lease.sh` 200/0; `test_peer_comms.sh` 168/0; `test_install.sh` 165/0.
 
 ## 3. Recently Completed (`#22` & `#23` + Prior Batches)
 
@@ -30,7 +30,9 @@ Cross-platform multi-agent workflow skill: parallel lanes, mandatory independent
 | `#24` / PR `#27` | `7296e28` (`feat/peer-comms-and-hardening`) | `coordinator_lease.sh --model`/`--runtime`; `overwatch_watch.sh --peer-comms`, streak, redaction; `--require-cross-model-qa` & `--check-handoff` |
 | `#25` / PR `#28` | `9c2ccb8` (`feat/phase-discipline-cross-model-efficiency`) | `deployment-discipline.md` (9-phase pipeline, 4-part contract, target locks, Facts Fences), `PHASE_PROGRESS.template.md` |
 | `#25` / PR `#28` | `9c2ccb8` (`feat/phase-discipline-cross-model-efficiency`) | `check_skill_refs.sh`, cross-model QA, Graceful Fallback, zero-token gates, diff-only Re-QA, `test_watch_and_lease.sh:498` |
-| `Part of #22; Closes #23, #26` | `feat/agents-installer-sync` | Updated `agents/*` + rebuilt `dist/`; `install.sh` `requires.txt` check; `tests/test_install.sh`; `HANDOFF.md` sync |
+| `Part of #22; Closes #23, #26` / PR `#30` | `2466969` (`feat/agents-installer-sync`) | Updated `agents/*` + rebuilt `dist/`; `install.sh` `requires.txt` check; `tests/test_install.sh`; `HANDOFF.md` sync |
+| `Part of #29` / PR `#31` | `ee10fa9` (`feat/peer-liveness-watchdog`) | `peer_msg.sh peers` + `PEER_MSG_TMP_ROOT` hardening + `QA_REQ` qa-warn; `overwatch_watch.sh` multi-`--bus`/`--peer-comms` & `--qa-req-timeout` |
+| `Part of #29` (PR 2) | `docs/peer-modes-and-user-updates` | Formalized `peer-bus` vs `spawned-cli` modes, `origin` vs local-only PR rules, newcomer-clear user updates, `agents/{qa,dev}-agent.md` + `dist/`, `HANDOFF.md` sync |
 
 ## 4. Key Conventions & Portability Notes
 
@@ -44,6 +46,6 @@ Cross-platform multi-agent workflow skill: parallel lanes, mandatory independent
 
 ## 5. Ordered Next Steps
 
-1. Complete `#22` item 19 follow-up: runtime `Step 0` sibling-skill lookup + version/skill `requires.txt` semantics.
-2. Implement `#29`: formalize `peer-bus` vs `spawned-cli` cross-model modes, peer availability tracking, and cutout watchdog.
+1. Complete remaining `#29` follow-ups: `busy` state & auto-routing to available peers, `peers` `key=value` escaping, first-run `UNACKED` with `--since-now`, and `BRIEF` routed to `all`.
+2. Complete `#22` item 19 follow-up: runtime `Step 0` sibling-skill lookup + version/skill `requires.txt` semantics.
 3. Optional: run `./install.sh --antigravity --claude --global --link --force` to refresh agent prompt symlinks, and set release `version` in `.claude-plugin/plugin.json` when tagging.
