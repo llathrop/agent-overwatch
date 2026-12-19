@@ -108,7 +108,7 @@ EOF
 
 Other flags: `--model MODEL` (or `AO_MODEL`), `--ref BRANCH@SHA` to name a ref explicitly, `--bus PATH` for a non-default bus file (e.g. a subproject's or `QA_BUS.md`), `--repo DIR` to resolve `--ref auto` in another checkout.
 
-**Rotation:** `scripts/bus_append.sh --rotate [--keep-entries N]` (default `40`) archives older entries to `status/archive/AGENT_BUS-<UTC>.md` (gitignored, `0600` perms under `0700` dir) and rewrites the active bus in place under the same lock (line-count shrink is handled by `overwatch_watch.sh`). **Rotate only when no lane awaits merge and agents are quiescent** — archiving a pending lane's `QA APPROVE` causes `verify_atomic_branch.sh` to fail closed.
+**Rotation:** `scripts/bus_append.sh --rotate [--keep-entries N]` (default `40`) archives older entries to `status/archive/AGENT_BUS-<UTC>.md` (gitignored, `0600` perms under `0700` dir), saves a `0600` `.pre-rotate.bak` copy before truncating, and rewrites the active bus in place under the same lock. **Rotate only when no lane awaits merge and agents are quiescent** — archiving a pending lane's `QA APPROVE` causes `verify_atomic_branch.sh` to fail closed, and lockless / heredoc fallback appends MUST NOT run during `--rotate` (pre-write size/cksum check is best-effort). External line-offset tailers should reset when line count drops (using `<!-- Archived N entries ... -->` as the rotation marker); readers mid-rewrite fail closed (`verify_atomic_branch.sh`) or rescan/dedup (`overwatch_watch.sh`).
 
 **Fallback** when the script is not installed: a single-quoted heredoc append (`cat <<'EOF' >> AGENT_BUS.md`), with the timestamp taken from `date -u '+%F %T'` rather than typed by hand.
 

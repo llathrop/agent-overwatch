@@ -58,8 +58,10 @@ Options:
                     <archive-dir>/AGENT_BUS-YYYYMMDD-HHMMSS.md (0600 perms) and
                     rewrite the active bus in place with preamble, archive
                     pointer comment, and kept entries. Uses the same lock as
-                    append. Rotate only when no lane awaits merge and agents
-                    are quiescent.
+                    append; saves a 0600 .pre-rotate.bak copy before rewrite.
+                    Rotate only when no lane awaits merge and agents are
+                    quiescent — lockless/heredoc fallback appends MUST NOT run
+                    during --rotate (pre-write size/cksum check is best-effort).
   --keep-entries N  Number of most recent entries to keep on --rotate (default: 40)
   --archive-dir DIR Archive directory for --rotate (default: <bus_dir>/status/archive,
                     created with 0700 perms)
@@ -310,7 +312,8 @@ write_entry() {
 rotate_bus() {
   local total archive_count pre_file arch_file keep_file
   local bus_dir bus_base target_archive_dir ts_file arch_base arch_path suffix
-  local tmp_bus ts_utc ptr_line pre_size pre_cksum cur_size cur_cksum
+  local bak_path bak_suffix tmp_bus ts_utc ptr_line
+  local pre_size pre_cksum cur_size cur_cksum expected_bytes actual_bytes write_rc
 
   if [[ -L "$BUS" ]]; then
     die "Refusing to rotate symlinked bus file: $BUS"
@@ -389,16 +392,49 @@ rotate_bus() {
     fi
   } > "$tmp_bus" || die "Failed to write rotated bus temp file: $tmp_bus"
 
+  # Create a durable 0600 pre-rotation backup outside $TMP before touching $BUS.
+  # Never deleted by the EXIT trap; removed only after exact byte-count match.
+  bak_path="${arch_base}.pre-rotate.bak"
+  bak_suffix=0
+  while ! ( umask 077; set -o noclobber; : > "$bak_path" ) 2>/dev/null; do
+    bak_suffix=$((bak_suffix + 1))
+    bak_path="${arch_base}-${bak_suffix}.pre-rotate.bak"
+  done
+  chmod 0600 "$bak_path" || { rm -f -- "$bak_path"; die "Failed to set 0600 permissions on backup file: $bak_path"; }
+  if ! cat -- "$BUS" > "$bak_path"; then
+    rm -f -- "$bak_path"
+    die "Failed to write pre-rotation backup: $bak_path"
+  fi
+
   cur_size="$(wc -c < "$BUS" | tr -d ' ')"
   cur_cksum="$(cksum < "$BUS")"
   if [[ "$cur_size" != "$pre_size" || "$cur_cksum" != "$pre_cksum" ]]; then
-    rm -f -- "$arch_path"
+    rm -f -- "$arch_path" "$bak_path"
     die "Bus file $BUS changed during rotation (concurrent lockless write); aborting without modifying $BUS"
   fi
 
   # Rewrite in place so the inode and existing permissions are preserved
   # across Linux/macOS and waiting O_APPEND flock holders keep the same inode.
-  cat "$tmp_bus" > "$BUS" || die "Failed to rewrite bus file in place: $BUS"
+  expected_bytes="$(wc -c < "$tmp_bus" | tr -d ' ')"
+  write_rc=0
+  if [[ "${AO_BUS_ROTATE_FAIL_WRITE:-0}" == "1" ]]; then
+    head -c 16 "$tmp_bus" > "$BUS" 2>/dev/null || : > "$BUS"
+    write_rc=1
+  else
+    cat "$tmp_bus" > "$BUS" || write_rc=$?
+  fi
+
+  actual_bytes="$(wc -c < "$BUS" 2>/dev/null | tr -d ' ')"
+  [[ "$actual_bytes" =~ ^[0-9]+$ ]] || actual_bytes=0
+  if [[ "$write_rc" -ne 0 ]] || (( actual_bytes < expected_bytes )); then
+    echo "[ERROR] Failed to rewrite bus file cleanly ($BUS: wrote ${actual_bytes}/${expected_bytes} bytes). Recovery backup preserved at: ${bak_path}" >&2
+    exit 1
+  fi
+  if (( actual_bytes > expected_bytes )); then
+    echo "[WARN] Bus file $BUS grew during rotation (${actual_bytes} > ${expected_bytes} bytes; concurrent writer detected). Pre-rotation backup preserved at: ${bak_path}" >&2
+  else
+    rm -f -- "$bak_path"
+  fi
   rm -f -- "$tmp_bus"
   ROTATE_TMP=""
   ROTATE_MSG="[OK] rotate: archived ${archive_count} entries to ${arch_path}; kept ${KEEP_ENTRIES} entries in ${BUS}"

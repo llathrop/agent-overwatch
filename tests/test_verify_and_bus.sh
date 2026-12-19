@@ -822,6 +822,24 @@ else
   nok ".gitignore matches status/archive/AGENT_BUS-*.md and AGENT_BUS-*.md"
 fi
 
+# 19i. Crash-safe recovery backup test (AO_BUS_ROTATE_FAIL_WRITE=1)
+FAIL_DIR="$WORK/fail_rot"; mkdir -p "$FAIL_DIR"
+FAIL_BUS="$FAIL_DIR/AGENT_BUS.md"
+printf '# Recovery Bus\n' > "$FAIL_BUS"
+for i in 1 2 3 4; do
+  printf 'entry %s\n' "$i" | "$BUSAPP" --bus "$FAIL_BUS" --from "dev-$i" --to all --type STATUS --subject "r-$i" >/dev/null
+done
+OUT_FAIL="$(AO_BUS_ROTATE_FAIL_WRITE=1 "$BUSAPP" --rotate --keep-entries 2 --bus "$FAIL_BUS" 2>&1)"; RC=$?
+BAK_FILES=("$FAIL_DIR"/status/archive/AGENT_BUS-*.pre-rotate.bak)
+if [[ $RC -ne 0 && "$OUT_FAIL" == *"Recovery backup preserved at:"* && ${#BAK_FILES[@]} -eq 1 && -f "${BAK_FILES[0]}" ]] \
+   && [[ "$OUT_FAIL" == *"${BAK_FILES[0]}"* && "$(perm_of "${BAK_FILES[0]}")" == "600" ]] \
+   && [[ "$(grep -c '^### \[' "${BAK_FILES[0]}")" -eq 4 ]] \
+   && grep -q 'STATUS r-1$' "${BAK_FILES[0]}" && grep -q 'STATUS r-4$' "${BAK_FILES[0]}"; then
+  ok "--rotate preserves 0600 full recovery backup on write failure"
+else
+  nok "--rotate preserves 0600 full recovery backup on write failure" "rc=$RC baks=${#BAK_FILES[@]} $OUT_FAIL"
+fi
+
 echo "-----------------------------------------------------------------"
 echo "passed: $PASS  failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]
