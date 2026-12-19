@@ -56,8 +56,10 @@ Options:
   --repo DIR        Git repo used for --ref auto and the default bus (default: .)
   --rotate          Archive entries older than the last N (--keep-entries) into
                     <archive-dir>/AGENT_BUS-YYYYMMDD-HHMMSS.md (0600 perms) and
-                    atomically replace the active bus with preamble, archive
-                    pointer comment, and kept entries. Uses the same lock as append.
+                    rewrite the active bus in place with preamble, archive
+                    pointer comment, and kept entries. Uses the same lock as
+                    append. Rotate only when no lane awaits merge and agents
+                    are quiescent.
   --keep-entries N  Number of most recent entries to keep on --rotate (default: 40)
   --archive-dir DIR Archive directory for --rotate (default: <bus_dir>/status/archive,
                     created with 0700 perms)
@@ -166,6 +168,9 @@ if [[ -z "$BUS" ]]; then
 fi
 [[ -f "$BUS" ]] || die "Bus file does not exist: $BUS"
 [[ -w "$BUS" ]] || die "Bus file is not writable: $BUS"
+if [[ "$ROTATE" == true && -L "$BUS" ]]; then
+  die "Refusing to rotate symlinked bus file: $BUS"
+fi
 
 # Body from stdin (a terminal on stdin means "no body")
 BODY=""
@@ -305,7 +310,14 @@ write_entry() {
 rotate_bus() {
   local total archive_count pre_file arch_file keep_file
   local bus_dir bus_base target_archive_dir ts_file arch_base arch_path suffix
-  local tmp_bus ts_utc ptr_line
+  local tmp_bus ts_utc ptr_line pre_size pre_cksum cur_size cur_cksum
+
+  if [[ -L "$BUS" ]]; then
+    die "Refusing to rotate symlinked bus file: $BUS"
+  fi
+
+  pre_size="$(wc -c < "$BUS" | tr -d ' ')"
+  pre_cksum="$(cksum < "$BUS")"
 
   total="$(grep -c '^### \[' "$BUS" || true)"
   [[ "$total" =~ ^[0-9]+$ ]] || total=0
@@ -360,9 +372,8 @@ rotate_bus() {
     die "Failed to write archive file: $arch_path"
   fi
 
-  tmp_bus="$(mktemp "${bus_dir}/.${bus_base}.rotate.XXXXXX")"
+  tmp_bus="$(mktemp "${TMP}/${bus_base}.rotate.XXXXXX")"
   ROTATE_TMP="$tmp_bus"
-  chmod --reference="$BUS" "$tmp_bus" 2>/dev/null || true
 
   ts_utc="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
   ptr_line="<!-- Archived ${archive_count} entries to ${arch_path} at ${ts_utc} -->"
@@ -378,7 +389,17 @@ rotate_bus() {
     fi
   } > "$tmp_bus" || die "Failed to write rotated bus temp file: $tmp_bus"
 
-  mv -f -- "$tmp_bus" "$BUS" || die "Failed to replace bus file: $BUS"
+  cur_size="$(wc -c < "$BUS" | tr -d ' ')"
+  cur_cksum="$(cksum < "$BUS")"
+  if [[ "$cur_size" != "$pre_size" || "$cur_cksum" != "$pre_cksum" ]]; then
+    rm -f -- "$arch_path"
+    die "Bus file $BUS changed during rotation (concurrent lockless write); aborting without modifying $BUS"
+  fi
+
+  # Rewrite in place so the inode and existing permissions are preserved
+  # across Linux/macOS and waiting O_APPEND flock holders keep the same inode.
+  cat "$tmp_bus" > "$BUS" || die "Failed to rewrite bus file in place: $BUS"
+  rm -f -- "$tmp_bus"
   ROTATE_TMP=""
   ROTATE_MSG="[OK] rotate: archived ${archive_count} entries to ${arch_path}; kept ${KEEP_ENTRIES} entries in ${BUS}"
 }
