@@ -73,7 +73,8 @@ if a body line starts with a Markdown heading marker ("# ", "## ", "###...")
 that could forge an entry header such as a QA verdict.
 
 Environment: BUS_APPEND_LOCK_WAIT (default 30s), BUS_APPEND_LOCK_STALE (60s),
-BUS_APPEND_NO_FLOCK=1 (force the lockfile fallback).
+BUS_APPEND_NO_FLOCK=1 (force the lockfile fallback),
+AO_BUS_ROTATE_FAIL_WRITE=1 (test-only: simulate partial/failed --rotate write).
 
 Exit codes: 0 written, 1 usage / IO / lock timeout, 2 refused (secret or
 forged-header pattern detected).
@@ -417,7 +418,7 @@ rotate_bus() {
   # across Linux/macOS and waiting O_APPEND flock holders keep the same inode.
   expected_bytes="$(wc -c < "$tmp_bus" | tr -d ' ')"
   write_rc=0
-  if [[ "${AO_BUS_ROTATE_FAIL_WRITE:-0}" == "1" ]]; then
+  if [[ "${AO_BUS_ROTATE_FAIL_WRITE:-0}" == "1" ]]; then  # test-only
     head -c 16 "$tmp_bus" > "$BUS" 2>/dev/null || : > "$BUS"
     write_rc=1
   else

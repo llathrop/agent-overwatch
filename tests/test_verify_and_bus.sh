@@ -685,6 +685,11 @@ if [[ $RC -eq 0 && ${#ARCH_FILES[@]} -eq 1 && -f "${ARCH_FILES[0]}" ]]; then
 else
   nok "--rotate creates single archive file on rotation" "rc=$RC files=${#ARCH_FILES[@]} $OUT_ROT"
 fi
+if [[ -z "$(find "$ARCH_DIR" -maxdepth 1 -name '*.pre-rotate.bak' 2>/dev/null)" ]]; then
+  ok "--rotate removes .pre-rotate.bak after clean rewrite"
+else
+  nok "--rotate removes .pre-rotate.bak after clean rewrite" "$(find "$ARCH_DIR" -maxdepth 1 -name '*.pre-rotate.bak')"
+fi
 INODE_AFTER="$(inode_of "$RBUS2")"
 if [[ -n "$INODE_BEFORE" && "$INODE_BEFORE" == "$INODE_AFTER" && "$(perm_of "$RBUS2")" == "640" ]]; then
   ok "--rotate preserves bus inode and permissions (in-place rewrite)"
