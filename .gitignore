@@ -43,6 +43,7 @@ status/peer_comms.jsonl
 status/peer_comms.jsonl.*
 status/.peer_comms.jsonl.*
 status/evidence/
+status/archive/
 
 # Language / Tooling Caches
 __pycache__/
@@ -57,3 +58,4 @@ build/
 
 # Local agent coordination bus (never tracked; HANDOFF.md is the tracked handoff)
 AGENT_BUS.md
+AGENT_BUS-*.md

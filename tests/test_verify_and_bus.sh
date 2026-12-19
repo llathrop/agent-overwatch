@@ -643,6 +643,208 @@ if [[ $RC -eq 2 && "$OUT" == *"cannot be combined"* ]]; then ok "--pre-qa + --re
 run_verify --repo "$PQ" --base main --require-cross-model-qa --pre-qa
 if [[ $RC -eq 2 && "$OUT" == *"cannot be combined"* ]]; then ok "--require-cross-model-qa + --pre-qa -> exit 2"; else nok "--require-cross-model-qa + --pre-qa -> exit 2" "rc=$RC $OUT"; fi
 
+# ---------------------------------------------------------------------------
+# 19. bus_append.sh --rotate
+# ---------------------------------------------------------------------------
+perm_of() {
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null
+}
+inode_of() {
+  stat -c '%i' "$1" 2>/dev/null || stat -f '%i' "$1" 2>/dev/null
+}
+
+ROT_DIR="$WORK/rot"
+mkdir -p "$ROT_DIR"
+RBUS2="$ROT_DIR/AGENT_BUS.md"
+printf '# Shared Bus Preamble\n<!-- Header comment -->\n' > "$RBUS2"
+
+RROT="$WORK/rrot"; mkrepo "$RROT" feat/rot
+for i in 1 2 3; do
+  printf 'body %s\n' "$i" | "$BUSAPP" --bus "$RBUS2" --from "dev-$i" --to all --type STATUS --subject "msg-$i" >/dev/null
+done
+
+# 19a. No-op when entry count <= keep-entries
+BEFORE_ROT="$(cksum < "$RBUS2")"
+OUT_ROT="$("$BUSAPP" --rotate --keep-entries 3 --bus "$RBUS2" 2>&1)"; RC=$?
+if [[ $RC -eq 0 && "$OUT_ROT" == *"[OK] rotate:"*"nothing to archive"* && "$(cksum < "$RBUS2")" == "$BEFORE_ROT" && ! -d "$ROT_DIR/status/archive" ]]; then
+  ok "--rotate no-op when entries <= keep-entries"
+else
+  nok "--rotate no-op when entries <= keep-entries" "rc=$RC $OUT_ROT"
+fi
+
+# 19b. Add 2 more entries including a QA APPROVE, then rotate with --keep-entries 2
+chmod 0640 "$RBUS2"
+INODE_BEFORE="$(inode_of "$RBUS2")"
+"$BUSAPP" --bus "$RBUS2" --from dev-4 --to coordinator --type RESULT --subject "msg-4" --repo "$RROT" --ref auto < /dev/null >/dev/null
+"$BUSAPP" --bus "$RBUS2" --from qa-1 --to coordinator --type "QA APPROVE" --subject "ok" --repo "$RROT" --ref auto < /dev/null >/dev/null
+OUT_ROT="$("$BUSAPP" --rotate --keep-entries 2 --bus "$RBUS2" 2>&1)"; RC=$?
+ARCH_DIR="$ROT_DIR/status/archive"
+ARCH_FILES=("$ARCH_DIR"/AGENT_BUS-*.md)
+if [[ $RC -eq 0 && ${#ARCH_FILES[@]} -eq 1 && -f "${ARCH_FILES[0]}" ]]; then
+  ok "--rotate creates single archive file on rotation"
+else
+  nok "--rotate creates single archive file on rotation" "rc=$RC files=${#ARCH_FILES[@]} $OUT_ROT"
+fi
+if [[ -z "$(find "$ARCH_DIR" -maxdepth 1 -name '*.pre-rotate.bak' 2>/dev/null)" ]]; then
+  ok "--rotate removes .pre-rotate.bak after clean rewrite"
+else
+  nok "--rotate removes .pre-rotate.bak after clean rewrite" "$(find "$ARCH_DIR" -maxdepth 1 -name '*.pre-rotate.bak')"
+fi
+INODE_AFTER="$(inode_of "$RBUS2")"
+if [[ -n "$INODE_BEFORE" && "$INODE_BEFORE" == "$INODE_AFTER" && "$(perm_of "$RBUS2")" == "640" ]]; then
+  ok "--rotate preserves bus inode and permissions (in-place rewrite)"
+else
+  nok "--rotate preserves bus inode and permissions" "inode=$INODE_BEFORE->$INODE_AFTER perm=$(perm_of "$RBUS2")"
+fi
+
+ADIR_PERM="$(perm_of "$ARCH_DIR")"
+AFILE_PERM="$(perm_of "${ARCH_FILES[0]}")"
+if [[ "$ADIR_PERM" == "700" && "$AFILE_PERM" == "600" ]]; then
+  ok "--rotate sets 0700 on archive dir and 0600 on archive file"
+else
+  nok "--rotate sets 0700 on archive dir and 0600 on archive file" "dir=$ADIR_PERM file=$AFILE_PERM"
+fi
+
+ARCH_COUNT="$(grep -c '^### \[' "${ARCH_FILES[0]}")"
+ACTIVE_COUNT="$(grep -c '^### \[' "$RBUS2")"
+if [[ "$ARCH_COUNT" -eq 3 && "$ACTIVE_COUNT" -eq 2 ]] \
+   && grep -qxF '# Shared Bus Preamble' "${ARCH_FILES[0]}" \
+   && grep -qxF '# Shared Bus Preamble' "$RBUS2" \
+   && grep -q '^<!-- Archived 3 entries to ' "$RBUS2" \
+   && grep -q 'STATUS msg-1$' "${ARCH_FILES[0]}" \
+   && grep -q 'STATUS msg-3$' "${ARCH_FILES[0]}" \
+   && ! grep -q 'STATUS msg-3$' "$RBUS2" \
+   && grep -q 'RESULT feat/rot@' "$RBUS2"; then
+  ok "--rotate preserves preamble, adds pointer, archives older 3, keeps latest 2"
+else
+  nok "--rotate preserves preamble, adds pointer, archives older 3, keeps latest 2" "arch=$ARCH_COUNT active=$ACTIVE_COUNT"
+fi
+
+# Kept QA APPROVE in rotated active bus still passes verify_atomic_branch.sh!
+run_verify --repo "$RROT" --base main --qa-file "$RBUS2"
+if [[ $RC -eq 0 && "$OUT" == *"[PASS] QA APPROVE for feat/rot@"* ]]; then
+  ok "verify_atomic_branch.sh passes using rotated bus with kept QA APPROVE"
+else
+  nok "verify_atomic_branch.sh passes using rotated bus with kept QA APPROVE" "rc=$RC $OUT"
+fi
+
+# 19c. Same-second collision + lockfile fallback path + custom --archive-dir
+ARCH_CUSTOM="$WORK/custom_arch"
+"$BUSAPP" --bus "$RBUS2" --from dev-5 --to all --type STATUS --subject "msg-5" < /dev/null >/dev/null
+"$BUSAPP" --bus "$RBUS2" --from dev-6 --to all --type STATUS --subject "msg-6" < /dev/null >/dev/null
+BUS_APPEND_NO_FLOCK=1 "$BUSAPP" --rotate --keep-entries 2 --bus "$RBUS2" --archive-dir "$ARCH_CUSTOM" >/dev/null
+BUS_APPEND_NO_FLOCK=1 "$BUSAPP" --bus "$RBUS2" --from dev-7 --to all --type STATUS --subject "msg-7" < /dev/null >/dev/null
+BUS_APPEND_NO_FLOCK=1 "$BUSAPP" --rotate --keep-entries 2 --bus "$RBUS2" --archive-dir "$ARCH_CUSTOM" >/dev/null
+CUSTOM_ARCHS=("$ARCH_CUSTOM"/AGENT_BUS-*.md)
+if [[ ${#CUSTOM_ARCHS[@]} -eq 2 && "$(grep -c '^### \[' "$RBUS2")" -eq 2 ]] \
+   && grep -q 'STATUS msg-7$' "$RBUS2" \
+   && [[ "$(perm_of "${CUSTOM_ARCHS[0]}")" == "600" && "$(perm_of "${CUSTOM_ARCHS[1]}")" == "600" ]]; then
+  ok "--rotate lockfile fallback + same-second collision creates distinct 0600 archives"
+else
+  nok "--rotate lockfile fallback + same-second collision" "count=${#CUSTOM_ARCHS[@]} active=$(grep -c '^### \[' "$RBUS2")"
+fi
+
+# 19d. Invalid --rotate flag combinations rejected
+ERR="$("$BUSAPP" --rotate --from dev-1 --to all --type STATUS --subject x --bus "$RBUS2" 2>&1)"; RC=$?
+if [[ $RC -eq 1 && "$ERR" == *"cannot be combined"* ]]; then ok "--rotate + append flags rejected"; else nok "--rotate + append flags rejected" "$ERR"; fi
+ERR="$("$BUSAPP" --rotate --keep-entries abc --bus "$RBUS2" 2>&1)"; RC=$?
+if [[ $RC -eq 1 && "$ERR" == *"non-negative integer"* ]]; then ok "--rotate --keep-entries non-integer rejected"; else nok "--rotate --keep-entries non-integer rejected" "$ERR"; fi
+
+# 19e. Fail-closed test: rotating out a branch's QA APPROVE makes verify_atomic_branch.sh exit 1
+FC_DIR="$WORK/fc_rot"; mkdir -p "$FC_DIR"
+FC_BUS="$FC_DIR/AGENT_BUS.md"
+printf '# Fail-closed Bus\n' > "$FC_BUS"
+"$BUSAPP" --bus "$FC_BUS" --repo "$RROT" --from qa-1 --to coordinator --type "QA APPROVE" --subject "ok" --ref auto < /dev/null >/dev/null
+run_verify --repo "$RROT" --base main --qa-file "$FC_BUS"
+if [[ $RC -eq 0 ]]; then
+  ok "fail-closed setup: QA APPROVE in active bus passes verifier"
+else
+  nok "fail-closed setup: QA APPROVE in active bus passes verifier" "rc=$RC $OUT"
+fi
+"$BUSAPP" --bus "$FC_BUS" --from dev-1 --to all --type STATUS --subject "later-1" < /dev/null >/dev/null
+"$BUSAPP" --bus "$FC_BUS" --from dev-2 --to all --type STATUS --subject "later-2" < /dev/null >/dev/null
+"$BUSAPP" --rotate --keep-entries 2 --bus "$FC_BUS" >/dev/null
+run_verify --repo "$RROT" --base main --qa-file "$FC_BUS"
+if [[ $RC -eq 1 && "$OUT" == *"No QA verdict bound to branch 'feat/rot'"* ]]; then
+  ok "fail-closed: rotating out QA APPROVE causes verify_atomic_branch.sh to exit 1"
+else
+  nok "fail-closed: rotating out QA APPROVE causes verify_atomic_branch.sh to exit 1" "rc=$RC $OUT"
+fi
+
+# 19f. Symlink refusal test: --rotate refuses symlinked --bus and leaves target untouched
+SYM_DIR="$WORK/sym_rot"; mkdir -p "$SYM_DIR"
+SYM_TARGET="$SYM_DIR/real_bus.md"
+SYM_BUS="$SYM_DIR/AGENT_BUS.md"
+printf '# Symlink Target\n' > "$SYM_TARGET"
+for i in 1 2 3; do
+  "$BUSAPP" --bus "$SYM_TARGET" --from "dev-$i" --to all --type STATUS --subject "s-$i" < /dev/null >/dev/null
+done
+ln -s "$SYM_TARGET" "$SYM_BUS"
+SYM_CK="$(cksum < "$SYM_TARGET")"
+ERR="$("$BUSAPP" --rotate --keep-entries 1 --bus "$SYM_BUS" 2>&1)"; RC=$?
+if [[ $RC -ne 0 && "$ERR" == *"symlink"* && "$(cksum < "$SYM_TARGET")" == "$SYM_CK" && ! -d "$SYM_DIR/status/archive" ]]; then
+  ok "--rotate refuses symlinked bus and leaves target unchanged"
+else
+  nok "--rotate refuses symlinked bus and leaves target unchanged" "rc=$RC err=$ERR"
+fi
+
+# 19g. Deterministic same-second collision-suffix test (-1.md)
+COL_DIR="$WORK/col_rot"; COL_ARCH="$WORK/col_arch"
+mkdir -p "$COL_DIR" "$COL_ARCH"
+COL_BUS="$COL_DIR/AGENT_BUS.md"
+printf '# Collision Bus\n' > "$COL_BUS"
+for i in 1 2 3; do
+  "$BUSAPP" --bus "$COL_BUS" --from "dev-$i" --to all --type STATUS --subject "c-$i" < /dev/null >/dev/null
+done
+if command -v python3 >/dev/null 2>&1; then
+  read -r TS0 TS1 TS2 < <(python3 -c 'import time; t=int(time.time()); print(" ".join(time.strftime("%Y%m%d-%H%M%S", time.gmtime(t+i)) for i in (0,1,2)))')
+else
+  s_now="$(date -u '+%S')"
+  while [[ "$(date -u '+%S')" == "$s_now" ]]; do sleep 0.05; done
+  TS0="$(date -u '+%Y%m%d-%H%M%S')"
+  TS1="$TS0"; TS2="$TS0"
+fi
+for ts_pre in "$TS0" "$TS1" "$TS2"; do
+  printf 'sentinel-%s\n' "$ts_pre" > "$COL_ARCH/AGENT_BUS-${ts_pre}.md"
+  chmod 0600 "$COL_ARCH/AGENT_BUS-${ts_pre}.md"
+done
+OUT_COL="$("$BUSAPP" --rotate --keep-entries 1 --bus "$COL_BUS" --archive-dir "$COL_ARCH" 2>&1)"; RC=$?
+COL_SUFFIX=("$COL_ARCH"/AGENT_BUS-*-1.md)
+if [[ $RC -eq 0 && ${#COL_SUFFIX[@]} -eq 1 && -f "${COL_SUFFIX[0]}" ]] \
+   && [[ "$(perm_of "${COL_SUFFIX[0]}")" == "600" ]] \
+   && [[ "$(grep -c '^### \[' "${COL_SUFFIX[0]}")" -eq 2 ]] \
+   && grep -qxF "sentinel-${TS0}" "$COL_ARCH/AGENT_BUS-${TS0}.md"; then
+  ok "--rotate deterministic collision creates -1.md (0600) without clobbering existing archive"
+else
+  nok "--rotate deterministic collision creates -1.md" "rc=$RC files=${#COL_SUFFIX[@]} $OUT_COL"
+fi
+
+# 19h. Git-ignore check for archive paths
+if git -C "$ROOT" check-ignore -q "status/archive/AGENT_BUS-2026-01-01T000000Z.md" \
+   && git -C "$ROOT" check-ignore -q "AGENT_BUS-2026-01-01T000000Z.md"; then
+  ok ".gitignore matches status/archive/AGENT_BUS-*.md and AGENT_BUS-*.md"
+else
+  nok ".gitignore matches status/archive/AGENT_BUS-*.md and AGENT_BUS-*.md"
+fi
+
+# 19i. Crash-safe recovery backup test (AO_BUS_ROTATE_FAIL_WRITE=1)
+FAIL_DIR="$WORK/fail_rot"; mkdir -p "$FAIL_DIR"
+FAIL_BUS="$FAIL_DIR/AGENT_BUS.md"
+printf '# Recovery Bus\n' > "$FAIL_BUS"
+for i in 1 2 3 4; do
+  printf 'entry %s\n' "$i" | "$BUSAPP" --bus "$FAIL_BUS" --from "dev-$i" --to all --type STATUS --subject "r-$i" >/dev/null
+done
+OUT_FAIL="$(AO_BUS_ROTATE_FAIL_WRITE=1 "$BUSAPP" --rotate --keep-entries 2 --bus "$FAIL_BUS" 2>&1)"; RC=$?
+BAK_FILES=("$FAIL_DIR"/status/archive/AGENT_BUS-*.pre-rotate.bak)
+if [[ $RC -ne 0 && "$OUT_FAIL" == *"Recovery backup preserved at:"* && ${#BAK_FILES[@]} -eq 1 && -f "${BAK_FILES[0]}" ]] \
+   && [[ "$OUT_FAIL" == *"${BAK_FILES[0]}"* && "$(perm_of "${BAK_FILES[0]}")" == "600" ]] \
+   && [[ "$(grep -c '^### \[' "${BAK_FILES[0]}")" -eq 4 ]] \
+   && grep -q 'STATUS r-1$' "${BAK_FILES[0]}" && grep -q 'STATUS r-4$' "${BAK_FILES[0]}"; then
+  ok "--rotate preserves 0600 full recovery backup on write failure"
+else
+  nok "--rotate preserves 0600 full recovery backup on write failure" "rc=$RC baks=${#BAK_FILES[@]} $OUT_FAIL"
+fi
+
 echo "-----------------------------------------------------------------"
 echo "passed: $PASS  failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]

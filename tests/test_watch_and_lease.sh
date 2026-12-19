@@ -502,8 +502,17 @@ check "re-run does not duplicate .gitignore line" test "$(grep -c '^AGENT_BUS.md
 mkdir -p "$I/pre"; printf '*.png' > "$I/pre/.gitignore"
 bash "$INIT" "$I/pre" >/dev/null 2>&1
 check "existing .gitignore kept and extended" \
-  test "$(cat "$I/pre/.gitignore")" = "$(printf '*.png\nAGENT_BUS.md\nstatus/peer_comms.jsonl\nstatus/peer_comms.jsonl.*\nstatus/.peer_comms.jsonl.*\nstatus/evidence/\n.overwatch/*.state')"
+  test "$(cat "$I/pre/.gitignore")" = "$(printf '*.png\nAGENT_BUS.md\nAGENT_BUS-*.md\nstatus/peer_comms.jsonl\nstatus/peer_comms.jsonl.*\nstatus/.peer_comms.jsonl.*\nstatus/evidence/\nstatus/archive/\n.overwatch/*.state')"
 check "existing .gitignore keeps its first line" grep -qx '\*.png' "$I/pre/.gitignore"
+check ".gitignore ignores status/archive/" grep -qx 'status/archive/' "$I/root/.gitignore"
+check ".gitignore ignores AGENT_BUS-*.md" grep -qx 'AGENT_BUS-\*\.md' "$I/root/.gitignore"
+mkdir -p "$I/gitcheck"
+bash "$INIT" "$I/gitcheck" >/dev/null 2>&1
+git -C "$I/gitcheck" init -q
+check "init .gitignore matches status/archive/AGENT_BUS-2026-01-01T000000Z.md" \
+  git -C "$I/gitcheck" check-ignore -q "status/archive/AGENT_BUS-2026-01-01T000000Z.md"
+check "init .gitignore matches AGENT_BUS-2026-01-01T000000Z.md" \
+  git -C "$I/gitcheck" check-ignore -q "AGENT_BUS-2026-01-01T000000Z.md"
 mkdir -p "$I/nobus"
 bash "$INIT" "$I/nobus" --no-bus >/dev/null 2>&1
 check "--no-bus skips AGENT_BUS.md and its ignore line" test ! -e "$I/nobus/AGENT_BUS.md" -a ! -e "$I/nobus/.gitignore"

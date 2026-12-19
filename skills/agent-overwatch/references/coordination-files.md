@@ -108,6 +108,8 @@ EOF
 
 Other flags: `--model MODEL` (or `AO_MODEL`), `--ref BRANCH@SHA` to name a ref explicitly, `--bus PATH` for a non-default bus file (e.g. a subproject's or `QA_BUS.md`), `--repo DIR` to resolve `--ref auto` in another checkout.
 
+**Rotation:** `scripts/bus_append.sh --rotate [--keep-entries N]` (default `40`) archives older entries to `status/archive/AGENT_BUS-<UTC>.md` (gitignored, `0600` perms under `0700` dir), saves a `0600` `.pre-rotate.bak` copy before truncating, and rewrites the active bus in place under the same lock. **Rotate only when no lane awaits merge and agents are quiescent** — archiving a pending lane's `QA APPROVE` causes `verify_atomic_branch.sh` to fail closed, and lockless / heredoc fallback appends MUST NOT run during `--rotate` (pre-write size/cksum check is best-effort). External line-offset tailers should reset when line count drops (using `<!-- Archived N entries ... -->` as the rotation marker); readers mid-rewrite fail closed (`verify_atomic_branch.sh`) or rescan/dedup (`overwatch_watch.sh`).
+
 **Fallback** when the script is not installed: a single-quoted heredoc append (`cat <<'EOF' >> AGENT_BUS.md`), with the timestamp taken from `date -u '+%F %T'` rather than typed by hand.
 
 ### 3.2 Message Format & Types
@@ -147,7 +149,7 @@ Other flags: `--model MODEL` (or `AO_MODEL`), `--ref BRANCH@SHA` to name a ref e
 
 ### 3.4 The Bus Is Local, Not Committed
 
-`AGENT_BUS.md`, `status/peer_comms.jsonl`, `status/peer_comms.jsonl.*`, `status/.peer_comms.jsonl.*`, `status/evidence/`, and `.overwatch/*.state` are local agent coordination (`init_workspace.sh` adds all 6 patterns to `.gitignore`; the repo `.gitignore` also ignores `status/*.flock`, `status/*.lock`, `status/*.tmp`, `status/coordinator.lease`, and `status/.coordinator.lease.*`). None of them are committed or pushed, so branches never conflict on them.
+`AGENT_BUS.md`, `AGENT_BUS-*.md`, `status/archive/`, `status/peer_comms.jsonl`, `status/peer_comms.jsonl.*`, `status/.peer_comms.jsonl.*`, `status/evidence/`, and `.overwatch/*.state` are local agent coordination (`init_workspace.sh` adds the core patterns to `.gitignore`; the repo `.gitignore` also ignores `status/*.flock`, `status/*.lock`, `status/*.tmp`, `status/coordinator.lease`, and `status/.coordinator.lease.*`). None of them are committed or pushed, so branches never conflict on them.
 
 - With parallel worktrees, keep one bus in the primary checkout and pass `--bus <path>` to `bus_append.sh` from every lane.
 - `HANDOFF.md` is the tracked file. Anything another machine or a later session must know (state, decisions, next steps) goes there; cross-machine handoff goes through `HANDOFF.md`, never the bus.
