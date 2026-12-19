@@ -58,17 +58,22 @@ Options:
                         or any non-table line / table cell > 200 chars; WARN > 150.
   --pre-qa              Run branch isolation, clean tree, diff scope, secret scan,
                         and --check-handoff (if requested/in diff), skipping ONLY the
-                        QA verdict check (for dev pre-QA verification). Cannot be
-                        combined with --require-cross-model-qa (exit 2).
-  -q, --quiet           On pass (0 failures), print a concise 1-line [PASS] summary
-                        instead of banners. On failure, all [FAIL] lines still print.
+                        QA verdict check (for dev pre-QA verification). NOT a merge
+                        gate: exits 3 on local-checks pass so 'verify --pre-qa && merge'
+                        cannot accidentally pass. Cannot be combined with
+                        --require-cross-model-qa (exit 2).
+  -q, --quiet           On pass (0 failures), print a concise 1-line summary
+                        instead of banners. Safety [WARN] and all [FAIL] lines still
+                        print to stderr.
   -h, --help            Show this help message and exit
 
 Exit Codes:
-  0: All hard pre-merge gates passed.
+  0: All hard pre-merge gates passed (including QA APPROVE or --allow-external-qa).
   1: Hard failure (on main/master, dirty working tree, secret scan match,
      missing/stale/HOLD QA verdict, or bad arguments).
   2: Incompatible options (e.g., --pre-qa combined with --require-cross-model-qa).
+  3: Pre-QA local hygiene checks passed (--pre-qa only). NOT a merge gate; QA APPROVE
+     for HEAD is still required before merge.
 EOF
 }
 
@@ -168,6 +173,14 @@ qlog() {
   fi
 }
 
+qpass() {
+  if [[ "$PRE_QA" == true ]]; then
+    qlog "[OK] $*"
+  else
+    qlog "[PASS] $*"
+  fi
+}
+
 if [[ "$ALLOW_BUS_ONLY_DEPRECATED" == true && "$QUIET" != true ]]; then
   echo "[WARN] --allow-bus-only is deprecated; use --allow-external-qa." >&2
 fi
@@ -202,7 +215,7 @@ elif [[ "$CURRENT_BRANCH" == "main" || "$CURRENT_BRANCH" == "master" ]]; then
   echo "[INFO] Create and checkout an atomic feature/fix branch: git checkout -b feat/<topic>" >&2
   ERRORS=$((ERRORS + 1))
 else
-  qlog "[PASS] Active branch: '${CURRENT_BRANCH}' (branching isolation confirmed)"
+  qpass "Active branch: '${CURRENT_BRANCH}' (branching isolation confirmed)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -215,7 +228,7 @@ if [[ -n "$STATUS_DIRTY" ]]; then
   echo "[INFO] Commit or stash all changes before running pre-merge verification." >&2
   ERRORS=$((ERRORS + 1))
 else
-  qlog "[PASS] Working tree is clean (no uncommitted or untracked changes)"
+  qpass "Working tree is clean (no uncommitted or untracked changes)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -278,7 +291,7 @@ if [[ "$FILE_COUNT" -gt "$MAX_FILES" ]]; then
 elif [[ "$FILE_COUNT" -eq 0 && "$COMMIT_COUNT" -gt 0 ]]; then
   qlog "[WARN] Commits exist on branch but no file diff against base '${BASE_BRANCH}'."
 else
-  qlog "[PASS] Branch diff scope is within atomic limits (${FILE_COUNT} files)."
+  qpass "Branch diff scope is within atomic limits (${FILE_COUNT} files)."
 fi
 
 # -----------------------------------------------------------------------------
@@ -395,21 +408,21 @@ if [[ "$SECRET_HITS" -gt 0 ]]; then
   echo "[INFO] Strip all credentials, rotate any exposed secret, and rewrite the branch history (deleting the line in a later commit is NOT enough)." >&2
   ERRORS=$((ERRORS + 1))
 else
-  qlog "[PASS] Secret hygiene clean: no credential patterns in changed files or branch history."
+  qpass "Secret hygiene clean: no credential patterns in changed files or branch history."
 fi
 
 # -----------------------------------------------------------------------------
 # Gate 5: QA Approval Check (verdict bound to <branch>@<sha>)
 # -----------------------------------------------------------------------------
 HEAD_SHA="$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || echo "")"
-QA_SUMMARY="qa-approved"
+QA_SUMMARY="unknown"
 
 # bash 3.2-safe lowercase (no ${var,,})
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 if [[ "$PRE_QA" == true ]]; then
   qlog "-----------------------------------------------------------------"
-  qlog "[QA] Pre-QA mode (--pre-qa): skipping QA verdict check."
+  qlog "[QA] Pre-QA mode (--pre-qa): skipping QA verdict check (NOT a merge gate)."
   QA_SUMMARY="pre-qa"
 else
   qlog "-----------------------------------------------------------------"
@@ -418,8 +431,8 @@ else
   qa_missing() {
     # $1 = reason. FAIL unless --allow-external-qa was given explicitly.
     if [[ "$ALLOW_EXTERNAL_QA" == true ]]; then
-      qlog "[WARN] $1"
-      qlog "[WARN] --allow-external-qa given: QA sign-off is assumed to live on an external board / PR review. Confirm it covers ${CURRENT_BRANCH}@${HEAD_SHA:0:12} before merge."
+      echo "[WARN] $1" >&2
+      echo "[WARN] --allow-external-qa given: QA sign-off is assumed to live on an external board / PR review. Confirm it covers ${CURRENT_BRANCH}@${HEAD_SHA:0:12} before merge." >&2
       QA_SUMMARY="external-qa"
     else
       echo "[FAIL] $1" >&2
@@ -484,7 +497,7 @@ else
         author_lc="$(lower "$author")"
         if [[ "$author_lc" != *qa* ]]; then
           IGNORED_NON_QA=$((IGNORED_NON_QA + 1))
-          qlog "[WARN] Ignoring ${QA_BASENAME}:${lineno}: verdict author '${author}' is not a QA role (must contain 'qa')."
+          echo "[WARN] Ignoring ${QA_BASENAME}:${lineno}: verdict author '${author}' is not a QA role (must contain 'qa')." >&2
           continue
         fi
         LAST_KIND="$kind"
@@ -523,7 +536,13 @@ else
 
   # ---------------------------------------------------------------------------
   # Gate 6: Cross-model QA (optional, --require-cross-model-qa)
+  #
+  # A zero-token pre-QA gate: if the QA reviewer's model equals the author's model
+  # (same model family/name), the review was NOT independent across models. Only
+  # blocks when BOTH models are known; otherwise WARN (single-model fallback).
   # ---------------------------------------------------------------------------
+  # Compare two model strings by family: case-insensitive, ignoring a trailing
+  # -YYYYMMDD date and version suffixes, so "claude-opus" ~ "claude-opus-4-8".
   model_family() { # $1 = model id -> normalized family token
     local m
     m="$(lower "$1")"
@@ -561,7 +580,7 @@ else
     fi
 
     if [[ -z "$QA_MODEL" || -z "$A_MODEL" ]]; then
-      qlog "[WARN] Cross-model QA: model info incomplete (QA='${QA_MODEL:-?}', author='${A_MODEL:-?}'); single-model fallback, not blocking."
+      echo "[WARN] Cross-model QA: model info incomplete (QA='${QA_MODEL:-?}', author='${A_MODEL:-?}'); single-model fallback, not blocking." >&2
     else
       QF="$(model_family "$QA_MODEL")"; AF="$(model_family "$A_MODEL")"
       if [[ "$QF" == "$AF" ]]; then
@@ -635,7 +654,7 @@ if [[ "$CHECK_HANDOFF" == true || "$HANDOFF_IN_DIFF" == true ]]; then
       HANDOFF_SUMMARY="fail"
     fi
     if (( HO_LINES <= 150 && HO_OVER == 0 )); then
-      qlog "[PASS] HANDOFF.md within caps (${HO_LINES} lines, no over-length lines/cells)."
+      qpass "HANDOFF.md within caps (${HO_LINES} lines, no over-length lines/cells)."
       HANDOFF_SUMMARY="ok(${HO_LINES}L)"
     fi
   fi
@@ -644,10 +663,22 @@ fi
 # -----------------------------------------------------------------------------
 # Summary and Final Verdict
 # -----------------------------------------------------------------------------
+HEAD_SHORT="${HEAD_SHA:0:12}"
 if [[ "$ERRORS" -eq 0 ]]; then
+  if [[ "$PRE_QA" == true ]]; then
+    if [[ "$QUIET" == true ]]; then
+      printf '[PRE-QA PASS] %s@%s | files:%s | secrets:clean | qa:pre-qa (NOT a merge gate) | handoff:%s\n' \
+        "$CURRENT_BRANCH" "$HEAD_SHORT" "$FILE_COUNT" "$HANDOFF_SUMMARY"
+    else
+      echo "================================================================="
+      echo "[PRE-QA PASS] Branch '${CURRENT_BRANCH}'@${HEAD_SHORT} passed local hygiene checks (NOT a merge gate: QA APPROVE ${CURRENT_BRANCH}@${HEAD_SHORT} still required)."
+      echo "================================================================="
+    fi
+    exit 3
+  fi
   if [[ "$QUIET" == true ]]; then
     printf '[PASS] %s@%s | files:%s | secrets:clean | qa:%s | handoff:%s\n' \
-      "$CURRENT_BRANCH" "${HEAD_SHA:0:12}" "$FILE_COUNT" "$QA_SUMMARY" "$HANDOFF_SUMMARY"
+      "$CURRENT_BRANCH" "$HEAD_SHORT" "$FILE_COUNT" "$QA_SUMMARY" "$HANDOFF_SUMMARY"
   else
     echo "================================================================="
     echo "[ALL CHECKS PASSED] Branch '${CURRENT_BRANCH}' is verified and ready for merge."

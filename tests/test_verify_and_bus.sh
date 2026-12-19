@@ -557,18 +557,62 @@ else
   nok "--quiet failure still prints [FAIL] details" "$OUT"
 fi
 rm -f "$Q/dirty.txt"
+# N5: --quiet with QA HOLD exits 1 and prints [FAIL] on stderr.
+QHBUS="$WORK/qhbus.md"; printf '# bus\n' > "$QHBUS"
+"$BUSAPP" --bus "$QHBUS" --repo "$Q" --from qa-1 --to coordinator --type "QA HOLD" --subject "fix it" --ref auto < /dev/null >/dev/null
+"$VERIFY" --repo "$Q" --base main --qa-file "$QHBUS" --quiet >"$WORK/qh.out" 2>"$WORK/qh.err"
+RC=$?
+QHERR="$(cat "$WORK/qh.err")"
+if [[ $RC -eq 1 && "$QHERR" == *"[FAIL] Latest QA verdict for 'feat/q'"*"is HOLD"* ]]; then
+  ok "--quiet with QA HOLD -> exit 1 and [FAIL] on stderr"
+else
+  nok "--quiet with QA HOLD -> exit 1 and [FAIL] on stderr" "rc=$RC err=$QHERR"
+fi
+# N1: safety [WARN] (--allow-external-qa missing ledger) still prints to stderr under --quiet.
+"$VERIFY" --repo "$Q" --base main --allow-external-qa --quiet >"$WORK/qw.out" 2>"$WORK/qw.err"
+RC=$?
+QWERR="$(cat "$WORK/qw.err")"
+QWOUT="$(cat "$WORK/qw.out")"
+if [[ $RC -eq 0 && "$QWERR" == *"[WARN]"* && "$QWOUT" == "[PASS] feat/q@"* ]]; then
+  ok "--quiet preserves safety [WARN] on stderr"
+else
+  nok "--quiet preserves safety [WARN] on stderr" "rc=$RC err=$QWERR out=$QWOUT"
+fi
 
 # ---------------------------------------------------------------------------
 # 18. verify_atomic_branch.sh --pre-qa
 # ---------------------------------------------------------------------------
 PQ="$WORK/pqrepo"; mkrepo "$PQ" feat/pq
-# Exits 0 without any QA ledger when --pre-qa is passed.
+# B1(d): Non-quiet --pre-qa exits 3, contains [PRE-QA PASS] and NOT a merge gate, never merge-ready text.
+run_verify --repo "$PQ" --base main --pre-qa
+if [[ $RC -eq 3 && "$OUT" == *"[PRE-QA PASS]"* && "$OUT" == *"NOT a merge gate"* && "$OUT" != *"ready for merge"* && "$OUT" != *"ALL CHECKS PASSED"* && "$OUT" != *"[PASS] "* ]]; then
+  ok "--pre-qa non-quiet exits 3 with [PRE-QA PASS] and NOT a merge gate"
+else
+  nok "--pre-qa non-quiet exits 3 with [PRE-QA PASS] and NOT a merge gate" "rc=$RC out=$OUT"
+fi
+# B1(d): Quiet --pre-qa --quiet exits 3, 1-line [PRE-QA PASS] with NOT a merge gate, no [PASS] .
 run_verify --repo "$PQ" --base main --pre-qa --quiet
 PQLINES="$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
-if [[ $RC -eq 0 && "$PQLINES" -eq 1 && "$OUT" == *"[PASS] feat/pq@$(head12 "$PQ")"* && "$OUT" == *"qa:pre-qa"* ]]; then
-  ok "--pre-qa --quiet exits 0 without QA verdict (1-line summary)"
+if [[ $RC -eq 3 && "$PQLINES" -eq 1 && "$OUT" == "[PRE-QA PASS] feat/pq@$(head12 "$PQ")"* && "$OUT" == *"qa:pre-qa (NOT a merge gate)"* && "$OUT" != *"[PASS] "* ]]; then
+  ok "--pre-qa --quiet exits 3 with 1-line [PRE-QA PASS] summary"
 else
-  nok "--pre-qa --quiet exits 0 without QA verdict (1-line summary)" "rc=$RC lines=$PQLINES out=$OUT"
+  nok "--pre-qa --quiet exits 3 with 1-line [PRE-QA PASS] summary" "rc=$RC lines=$PQLINES out=$OUT"
+fi
+# B1(d): Same repo WITHOUT --pre-qa exits 1 (missing QA verdict).
+run_verify --repo "$PQ" --base main
+if [[ $RC -eq 1 && "$OUT" == *"No QA ledger found"* ]]; then
+  ok "same repo without --pre-qa exits 1"
+else
+  nok "same repo without --pre-qa exits 1" "rc=$RC out=$OUT"
+fi
+# B1(d): --pre-qa when QA HOLD exists for HEAD on bus still exits 3 and prints NOT a merge gate (never 0 or merge-ready).
+PQBUS="$WORK/pqbus.md"; printf '# bus\n' > "$PQBUS"
+"$BUSAPP" --bus "$PQBUS" --repo "$PQ" --from qa-1 --to coordinator --type "QA HOLD" --subject "blocked" --ref auto < /dev/null >/dev/null
+run_verify --repo "$PQ" --base main --qa-file "$PQBUS" --pre-qa
+if [[ $RC -eq 3 && "$OUT" == *"[PRE-QA PASS]"* && "$OUT" == *"NOT a merge gate"* && "$OUT" != *"ready for merge"* && "$OUT" != *"ALL CHECKS PASSED"* ]]; then
+  ok "--pre-qa with QA HOLD on bus exits 3 (NOT a merge gate)"
+else
+  nok "--pre-qa with QA HOLD on bus exits 3 (NOT a merge gate)" "rc=$RC out=$OUT"
 fi
 # --pre-qa still fails on dirty tree.
 echo "uncommitted" > "$PQ/tmp.txt"
