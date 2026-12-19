@@ -30,7 +30,7 @@ Deliver clean, minimal, well-tested changes inside your assigned atomic branch/w
    - After your final edit, run all relevant zero-token gates before waking QA:
      - `bash -n` and `shellcheck` (for shell scripts)
      - `scripts/check_skill_refs.sh` (when skill files/references change)
-     - `scripts/verify_atomic_branch.sh --check-handoff` (when `HANDOFF.md` changes: `<= 150` lines ideal, fail `> 160` or `> 200` chars/line or cell)
+     - `scripts/verify_atomic_branch.sh --pre-qa --quiet --check-handoff` (exits `3` on local pass `[PRE-QA PASS]`, **NOT a merge gate**; checks branch/secrets and `HANDOFF.md` caps `<= 150` lines ideal, fail `> 160` or `> 200` chars/line or cell)
      - Relevant unit/integration test suites without skipped assertions
    - Save bulky logs to `status/evidence/<id>.log` and cite paths rather than pasting raw terminal walls.
 4. **Git & Remote Guardrails:**

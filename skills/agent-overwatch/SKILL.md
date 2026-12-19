@@ -29,7 +29,7 @@ A multi-agent operating model pairing **parallel collision-free execution** with
 1. **Split work into collision-free lanes:** Never assign two writers to the same file, branch, worktree, or mutable target.
 2. **Don't defer required independent work:** Start unblocked required slices now in separate lanes; never invent speculative work.
 3. **Gate every milestone with independent read-only QA:** No plan execution, merge, or promotion without QA's own `QA APPROVE`.
-4. **Zero-token gates first:** Pass `bash -n`, `shellcheck`, `check_skill_refs.sh`, `verify_atomic_branch.sh --check-handoff`, and test suites *before* waking Frontier QA.
+4. **Zero-token gates first:** Pass `bash -n`, `shellcheck`, `check_skill_refs.sh`, `verify_atomic_branch.sh --pre-qa --quiet --check-handoff` (exits `3` on `[PRE-QA PASS]`, **NOT a merge gate**), and test suites *before* waking Frontier QA.
 
 ---
 
@@ -97,7 +97,7 @@ A multi-agent operating model pairing **parallel collision-free execution** with
 `MANDATORY: before creating branches, worktrees, PRs, or merging, read references/git-and-github-workflow.md in full.`
 
 1. **Atomic Branches & Worktrees:** One cohesive slice per branch (`feat|fix|docs|ops/<topic>`); parallel writers use isolated `git worktree` checkouts.
-2. **Verdict-Gated Merge & `origin` vs. Local-Only Repos:** Author tests -> `QA APPROVE <branch>@<sha12>` -> `scripts/verify_atomic_branch.sh` (`--require-cross-model-qa`, `--author-model`, `--check-handoff`, `--allow-external-qa`). Default `origin`-backed repos to Issues + PRs (unless told to keep local) and local-only repos to `--no-ff` merges (see [references/git-and-github-workflow.md](./references/git-and-github-workflow.md) Section 3).
+2. **Verdict-Gated Merge & `origin` vs. Local-Only Repos:** Author tests + `verify_atomic_branch.sh --pre-qa --quiet` (exits `3`, NOT a merge gate) -> `QA APPROVE <branch>@<sha12>` -> `scripts/verify_atomic_branch.sh` merge gate (`--require-cross-model-qa`, `--author-model`, `--check-handoff`, `--allow-external-qa`). Default `origin`-backed repos to Issues + PRs (unless told to keep local) and local-only repos to `--no-ff` merges (see [references/git-and-github-workflow.md](./references/git-and-github-workflow.md) Section 3).
 3. **Auto-Merge & Secret Scrubbing:** Auto-merge applies only to explicit data-only allowlisted directories; leaked commit secrets require rotating the credential first, scrubbing with `git filter-repo`, and coordinating force-push.
 4. **Public / Upstream Guardrail:** Always read `CONTRIBUTING.md` / templates and **ask explicit user confirmation before any remote upstream action** (issue, push, or PR).
 
@@ -116,7 +116,7 @@ A multi-agent operating model pairing **parallel collision-free execution** with
 - **Templates:** [HANDOFF.template.md](./templates/HANDOFF.template.md), [SUBDIR_HANDOFF.template.md](./templates/SUBDIR_HANDOFF.template.md), [AGENT_BUS.template.md](./templates/AGENT_BUS.template.md), [QA_CHECKLIST.template.md](./templates/QA_CHECKLIST.template.md), [PHASE_PROGRESS.template.md](./templates/PHASE_PROGRESS.template.md)
 - **Scripts:**
   - [scripts/init_workspace.sh](./scripts/init_workspace.sh): scaffolds root or `--subdir` workspaces (`--no-bus`, `--dry-run`, `--force`)
-  - [scripts/verify_atomic_branch.sh](./scripts/verify_atomic_branch.sh): pre-merge gate (branch isolation, per-commit secret scan, SHA-bound QA verdict, `--require-cross-model-qa`, `--author-model`, `--check-handoff`, `--allow-external-qa`)
+  - [scripts/verify_atomic_branch.sh](./scripts/verify_atomic_branch.sh): pre-merge gate (branch isolation, per-commit secret scan, SHA-bound QA verdict, `--require-cross-model-qa`, `--author-model`, `--check-handoff`, `--allow-external-qa`, plus dev-only `--pre-qa` [exits `3`, NOT a merge gate] and `--quiet`)
   - [scripts/peer_msg.sh](./scripts/peer_msg.sh): two-plane JSONL control-plane messaging (`send|read|rotate|peers`, `--file PATH | --tmp`, `PEER_MSG_TMP_ROOT`, `QA_REQ` qa-name check, `--compact`, `--since`, `--tail`, `--to`, `--type`, `--evidence`)
   - [scripts/check_skill_refs.sh](./scripts/check_skill_refs.sh): verifies `SKILL.md` Required References table, disk coverage, and `MANDATORY:` point-of-use pointers (`--skill-dir`)
   - [scripts/bus_append.sh](./scripts/bus_append.sh): atomic, timestamped, secret-checked bus append (`--from --to --type --subject [--model] [--ref auto]`) and rotation (`--rotate [--keep-entries N]`, default `40`, to `status/archive/AGENT_BUS-<UTC>.md`; rotate only when no lane awaits merge and agents are quiescent)
