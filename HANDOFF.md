@@ -13,10 +13,10 @@ Cross-platform multi-agent workflow skill: parallel lanes, mandatory independent
 - **Scripts (7):** `bus_append`, `check_skill_refs`, `coordinator_lease`, `init_workspace`, `overwatch_watch`, `peer_msg`, `verify_atomic_branch`.
 - **Local coordination (git-ignored):** `AGENT_BUS.md`, `status/peer_comms.jsonl`, `status/evidence/`, `status/coordinator.lease`, `.overwatch/*.state`.
 
-## 2. Current State (as of 2026-12-01 04:22 UTC)
+## 2. Current State (as of 2026-12-19 02:07 UTC)
 
 - **Remote:** `https://github.com/llathrop/agent-overwatch` (`main`; see `git log -1` for current HEAD).
-- **Release state:** PRs `#27`, `#28`, `#30` (`2466969`), `#31` (`ee10fa9`) merged; PR 2 (`docs/peer-modes-and-user-updates`) advances `#29` (`Part of #29`; `#29` & `#22` item 19 open).
+- **Release state:** PRs `#27`, `#28`, `#30` (`2466969`), `#31` (`ee10fa9`), `#32` (`11f82ba`) merged; `docs/fpf-evidence-discipline` delivered (pending QA).
 - **Static & build checks:** `./install.sh --check-build` OK; `check_skill_refs.sh` PASS (5/5); `bash -n` & `shellcheck` PASS on `install.sh`, `scripts/*.sh`, `tests/*.sh`.
 - **Test suites (610/0 total):** `test_verify_and_bus.sh` 77/0; `test_watch_and_lease.sh` 200/0; `test_peer_comms.sh` 168/0; `test_install.sh` 165/0.
 
@@ -32,7 +32,8 @@ Cross-platform multi-agent workflow skill: parallel lanes, mandatory independent
 | `#25` / PR `#28` | `9c2ccb8` (`feat/phase-discipline-cross-model-efficiency`) | `check_skill_refs.sh`, cross-model QA, Graceful Fallback, zero-token gates, diff-only Re-QA, `test_watch_and_lease.sh:498` |
 | `Part of #22; Closes #23, #26` / PR `#30` | `2466969` (`feat/agents-installer-sync`) | Updated `agents/*` + rebuilt `dist/`; `install.sh` `requires.txt` check; `tests/test_install.sh`; `HANDOFF.md` sync |
 | `Part of #29` / PR `#31` | `ee10fa9` (`feat/peer-liveness-watchdog`) | `peer_msg.sh peers` + `PEER_MSG_TMP_ROOT` hardening + `QA_REQ` qa-warn; `overwatch_watch.sh` multi-`--bus`/`--peer-comms` & `--qa-req-timeout` |
-| `Part of #29` (PR 2) | `docs/peer-modes-and-user-updates` | Formalized `peer-bus` vs `spawned-cli` modes, `origin` vs local-only PR rules, newcomer-clear user updates, `agents/{qa,dev}-agent.md` + `dist/`, `HANDOFF.md` sync |
+| `Part of #29` / PR `#32` | `11f82ba` (`docs/peer-modes-and-user-updates`) | Formalized `peer-bus` vs `spawned-cli` modes, `origin` vs local-only PR rules, newcomer-clear user updates, `agents/{qa,dev}-agent.md` + `dist/`, `HANDOFF.md` sync |
+| Evidence discipline | `docs/fpf-evidence-discipline` | Pre-intervention evidence preservation, weakest-link/flip-condition QA & research rules, perishable live-host evidence, `Ruled Out` template sections |
 
 ## 4. Key Conventions & Portability Notes
 
