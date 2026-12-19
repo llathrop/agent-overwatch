@@ -4,18 +4,21 @@ set -euo pipefail
 # -----------------------------------------------------------------------------
 # Agent Overwatch — Pre-Merge Atomic Branch Gate
 # Usage: verify_atomic_branch.sh [--repo DIR] [--base main|master] [--qa-file PATH]
-#        [--allow-external-qa] [--max-files N] [--help]
+#        [--allow-external-qa] [--pre-qa] [--quiet] [--max-files N] [--help]
 # -----------------------------------------------------------------------------
 
 REPO_DIR="."
 BASE_BRANCH=""
 QA_FILE=""
 ALLOW_EXTERNAL_QA=false
+ALLOW_BUS_ONLY_DEPRECATED=false
 MAX_FILES=25
 ERRORS=0
 REQUIRE_CROSS_MODEL_QA=false
 AUTHOR_MODEL=""
 CHECK_HANDOFF=false
+QUIET=false
+PRE_QA=false
 
 show_help() {
   cat <<'EOF'
@@ -53,12 +56,24 @@ Options:
   --check-handoff       Check HANDOFF.md mechanical caps (also runs automatically
                         when HANDOFF.md is in the branch diff): FAIL if > 160 lines
                         or any non-table line / table cell > 200 chars; WARN > 150.
+  --pre-qa              Run branch isolation, clean tree, diff scope, secret scan,
+                        and --check-handoff (if requested/in diff), skipping ONLY the
+                        QA verdict check (for dev pre-QA verification). NOT a merge
+                        gate: exits 3 on local-checks pass so 'verify --pre-qa && merge'
+                        cannot accidentally pass. Cannot be combined with
+                        --require-cross-model-qa (exit 2).
+  -q, --quiet           On pass (0 failures), print a concise 1-line summary
+                        instead of banners. Safety [WARN] and all [FAIL] lines still
+                        print to stderr.
   -h, --help            Show this help message and exit
 
 Exit Codes:
-  0: All hard pre-merge gates passed.
+  0: All hard pre-merge gates passed (including QA APPROVE or --allow-external-qa).
   1: Hard failure (on main/master, dirty working tree, secret scan match,
      missing/stale/HOLD QA verdict, or bad arguments).
+  2: Incompatible options (e.g., --pre-qa combined with --require-cross-model-qa).
+  3: Pre-QA local hygiene checks passed (--pre-qa only). NOT a merge gate; QA APPROVE
+     for HEAD is still required before merge.
 EOF
 }
 
@@ -112,8 +127,16 @@ while [[ $# -gt 0 ]]; do
       CHECK_HANDOFF=true
       shift
       ;;
+    --pre-qa)
+      PRE_QA=true
+      shift
+      ;;
+    -q|--quiet)
+      QUIET=true
+      shift
+      ;;
     --allow-bus-only)
-      echo "[WARN] --allow-bus-only is deprecated; use --allow-external-qa." >&2
+      ALLOW_BUS_ONLY_DEPRECATED=true
       ALLOW_EXTERNAL_QA=true
       shift
       ;;
@@ -139,6 +162,29 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "$PRE_QA" == true && "$REQUIRE_CROSS_MODEL_QA" == true ]]; then
+  echo "[ERROR] --pre-qa cannot be combined with --require-cross-model-qa (cross-model QA cannot be bypassed)." >&2
+  exit 2
+fi
+
+qlog() {
+  if [[ "$QUIET" != true ]]; then
+    printf '%s\n' "$*"
+  fi
+}
+
+qpass() {
+  if [[ "$PRE_QA" == true ]]; then
+    qlog "[OK] $*"
+  else
+    qlog "[PASS] $*"
+  fi
+}
+
+if [[ "$ALLOW_BUS_ONLY_DEPRECATED" == true && "$QUIET" != true ]]; then
+  echo "[WARN] --allow-bus-only is deprecated; use --allow-external-qa." >&2
+fi
+
 # Resolve absolute repo directory
 if [[ ! -d "$REPO_DIR" ]]; then
   echo "[FAIL] Repository directory does not exist: $REPO_DIR" >&2
@@ -146,10 +192,10 @@ if [[ ! -d "$REPO_DIR" ]]; then
 fi
 REPO_DIR="$(cd "$REPO_DIR" && pwd)"
 
-echo "================================================================="
-echo "Agent Overwatch — Verifying Atomic Branch Pre-Merge Gates"
-echo "  Repository:  ${REPO_DIR}"
-echo "================================================================="
+qlog "================================================================="
+qlog "Agent Overwatch — Verifying Atomic Branch Pre-Merge Gates"
+qlog "  Repository:  ${REPO_DIR}"
+qlog "================================================================="
 
 # -----------------------------------------------------------------------------
 # Gate 1: Git Repository & Branch Refusal
@@ -169,7 +215,7 @@ elif [[ "$CURRENT_BRANCH" == "main" || "$CURRENT_BRANCH" == "master" ]]; then
   echo "[INFO] Create and checkout an atomic feature/fix branch: git checkout -b feat/<topic>" >&2
   ERRORS=$((ERRORS + 1))
 else
-  echo "[PASS] Active branch: '${CURRENT_BRANCH}' (branching isolation confirmed)"
+  qpass "Active branch: '${CURRENT_BRANCH}' (branching isolation confirmed)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -182,7 +228,7 @@ if [[ -n "$STATUS_DIRTY" ]]; then
   echo "[INFO] Commit or stash all changes before running pre-merge verification." >&2
   ERRORS=$((ERRORS + 1))
 else
-  echo "[PASS] Working tree is clean (no uncommitted or untracked changes)"
+  qpass "Working tree is clean (no uncommitted or untracked changes)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -234,18 +280,18 @@ if [[ -n "$MERGE_BASE" ]]; then
   fi
 fi
 
-echo "[INFO] Base branch: '${BASE_BRANCH}' (merge-base: ${MERGE_BASE:-none})"
-echo "[INFO] Commits on branch: ${COMMIT_COUNT}"
-echo "[INFO] Diff summary: ${DIFF_SUMMARY:-no file modifications}"
-echo "[INFO] Files modified: ${FILE_COUNT}"
+qlog "[INFO] Base branch: '${BASE_BRANCH}' (merge-base: ${MERGE_BASE:-none})"
+qlog "[INFO] Commits on branch: ${COMMIT_COUNT}"
+qlog "[INFO] Diff summary: ${DIFF_SUMMARY:-no file modifications}"
+qlog "[INFO] Files modified: ${FILE_COUNT}"
 
 if [[ "$FILE_COUNT" -gt "$MAX_FILES" ]]; then
-  echo "[WARN] Branch modifies ${FILE_COUNT} files, exceeding atomic threshold (${MAX_FILES})."
-  echo "       Consider breaking this branch into smaller, independently testable slices."
+  qlog "[WARN] Branch modifies ${FILE_COUNT} files, exceeding atomic threshold (${MAX_FILES})."
+  qlog "       Consider breaking this branch into smaller, independently testable slices."
 elif [[ "$FILE_COUNT" -eq 0 && "$COMMIT_COUNT" -gt 0 ]]; then
-  echo "[WARN] Commits exist on branch but no file diff against base '${BASE_BRANCH}'."
+  qlog "[WARN] Commits exist on branch but no file diff against base '${BASE_BRANCH}'."
 else
-  echo "[PASS] Branch diff scope is within atomic limits (${FILE_COUNT} files)."
+  qpass "Branch diff scope is within atomic limits (${FILE_COUNT} files)."
 fi
 
 # -----------------------------------------------------------------------------
@@ -296,8 +342,8 @@ trap 'rm -rf "$SCAN_TMP"' EXIT
 # -----------------------------------------------------------------------------
 # Gate 4: Secret Scanning (final changed files + every commit's added lines)
 # -----------------------------------------------------------------------------
-echo "-----------------------------------------------------------------"
-echo "[SCAN] Scanning changed files and branch history for accidental secret patterns..."
+qlog "-----------------------------------------------------------------"
+qlog "[SCAN] Scanning changed files and branch history for accidental secret patterns..."
 SECRET_HITS=0
 
 # 4a. Final contents of changed files (or all tracked files if no diff list)
@@ -355,185 +401,194 @@ while IFS= read -r sha; do
     done | sort -u
   )
 done <<< "$HISTORY_COMMITS"
-echo "[INFO] History scan covered ${HISTORY_COUNT} commit(s) in ${HISTORY_RANGE}"
+qlog "[INFO] History scan covered ${HISTORY_COUNT} commit(s) in ${HISTORY_RANGE}"
 
 if [[ "$SECRET_HITS" -gt 0 ]]; then
   echo "[FAIL] Secret scan detected ${SECRET_HITS} potential credential leak(s)!" >&2
   echo "[INFO] Strip all credentials, rotate any exposed secret, and rewrite the branch history (deleting the line in a later commit is NOT enough)." >&2
   ERRORS=$((ERRORS + 1))
 else
-  echo "[PASS] Secret hygiene clean: no credential patterns in changed files or branch history."
+  qpass "Secret hygiene clean: no credential patterns in changed files or branch history."
 fi
 
 # -----------------------------------------------------------------------------
 # Gate 5: QA Approval Check (verdict bound to <branch>@<sha>)
 # -----------------------------------------------------------------------------
-echo "-----------------------------------------------------------------"
-echo "[QA] Checking for a QA verdict bound to '${CURRENT_BRANCH}' at HEAD..."
-
 HEAD_SHA="$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || echo "")"
+QA_SUMMARY="unknown"
 
 # bash 3.2-safe lowercase (no ${var,,})
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
-qa_missing() {
-  # $1 = reason. FAIL unless --allow-external-qa was given explicitly.
-  if [[ "$ALLOW_EXTERNAL_QA" == true ]]; then
-    echo "[WARN] $1"
-    echo "[WARN] --allow-external-qa given: QA sign-off is assumed to live on an external board / PR review. Confirm it covers ${CURRENT_BRANCH}@${HEAD_SHA:0:12} before merge."
-  else
-    echo "[FAIL] $1" >&2
-    echo "       QA must append: QA APPROVE ${CURRENT_BRANCH}@${HEAD_SHA:0:12} (via bus_append.sh), or pass --allow-external-qa if sign-off lives elsewhere." >&2
-    ERRORS=$((ERRORS + 1))
-  fi
-}
-
-TARGET_QA_FILE=""
-QA_FILE_ERROR=false
-if [[ -n "$QA_FILE" ]]; then
-  if [[ -f "$QA_FILE" ]]; then
-    TARGET_QA_FILE="$QA_FILE"
-  elif [[ -f "$REPO_DIR/$QA_FILE" ]]; then
-    TARGET_QA_FILE="$REPO_DIR/$QA_FILE"
-  else
-    echo "[FAIL] Specified QA file does not exist: $QA_FILE" >&2
-    ERRORS=$((ERRORS + 1))
-    QA_FILE_ERROR=true
-  fi
-elif [[ -f "$REPO_DIR/QA_BUS.md" ]]; then
-  TARGET_QA_FILE="$REPO_DIR/QA_BUS.md"
-elif [[ -f "$REPO_DIR/AGENT_BUS.md" ]]; then
-  TARGET_QA_FILE="$REPO_DIR/AGENT_BUS.md"
-fi
-
-VERDICT_RE='^###[[:space:]]+\[[^]]*\][[:space:]]+([^>|]+)[[:space:]]+->[^|]*\|[[:space:]]*QA[[:space:]]+(APPROVE|HOLD)[[:space:]]+([^[:space:]]+)@([0-9a-fA-F]{7,40})([[:space:]]|$)'
-LEGACY_RE='^###[[:space:]].*\|[[:space:]]*(QA[[:space:]]+)?(APPROVE|APPROVED|HOLD)([[:space:]]|$)'
-
-if [[ "$QA_FILE_ERROR" == true ]]; then
-  :
-elif [[ -z "$TARGET_QA_FILE" ]]; then
-  qa_missing "No QA ledger found (no --qa-file, QA_BUS.md or AGENT_BUS.md)."
+if [[ "$PRE_QA" == true ]]; then
+  qlog "-----------------------------------------------------------------"
+  qlog "[QA] Pre-QA mode (--pre-qa): skipping QA verdict check (NOT a merge gate)."
+  QA_SUMMARY="pre-qa"
 else
-  QA_BASENAME="$(basename "$TARGET_QA_FILE")"
-  LAST_KIND=""
-  LAST_SHA=""
-  LAST_LINE=""
-  LAST_AUTHOR=""
-  LAST_QA_MODEL=""
-  IGNORED_NON_QA=0
-  LEGACY_COUNT=0
-  lineno=0
-  # Extract a "[model=X]" marker from a header author/field (empty if absent).
-  extract_model() { # $1 = text
-    if [[ "$1" =~ \[model=([A-Za-z0-9._:/-]+)\] ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
-  }
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    lineno=$((lineno + 1))
-    [[ "$line" == "###"* ]] || continue
-    if [[ "$line" =~ $VERDICT_RE ]]; then
-      author="${BASH_REMATCH[1]}"
-      author="${author%"${author##*[![:space:]]}"}"
-      kind="${BASH_REMATCH[2]}"
-      vbranch="${BASH_REMATCH[3]}"
-      vsha="${BASH_REMATCH[4]}"
-      [[ "$vbranch" == "$CURRENT_BRANCH" ]] || continue
-      # The author field may carry a "[model=X]" marker (bus_append.sh --model).
-      vmodel="$(extract_model "$author")"
-      author="${author%%\[model=*}"
-      author="${author%"${author##*[![:space:]]}"}"
-      author_lc="$(lower "$author")"
-      if [[ "$author_lc" != *qa* ]]; then
-        IGNORED_NON_QA=$((IGNORED_NON_QA + 1))
-        echo "[WARN] Ignoring ${QA_BASENAME}:${lineno}: verdict author '${author}' is not a QA role (must contain 'qa')."
-        continue
-      fi
-      LAST_KIND="$kind"
-      LAST_SHA="$(lower "$vsha")"
-      LAST_LINE="$lineno"
-      LAST_AUTHOR="$author"
-      LAST_QA_MODEL="$vmodel"
-    elif [[ "$line" =~ $LEGACY_RE ]]; then
-      LEGACY_COUNT=$((LEGACY_COUNT + 1))
-    fi
-  done < "$TARGET_QA_FILE"
+  qlog "-----------------------------------------------------------------"
+  qlog "[QA] Checking for a QA verdict bound to '${CURRENT_BRANCH}' at HEAD..."
 
-  if [[ "$LEGACY_COUNT" -gt 0 ]]; then
-    echo "[INFO] ${LEGACY_COUNT} legacy verdict line(s) without <branch>@<sha> in ${QA_BASENAME} were ignored."
-  fi
-
-  if [[ -z "$LAST_KIND" ]]; then
-    qa_missing "No QA verdict bound to branch '${CURRENT_BRANCH}' found in ${QA_BASENAME}."
-  elif [[ "$LAST_KIND" == "HOLD" ]]; then
-    echo "[FAIL] Latest QA verdict for '${CURRENT_BRANCH}' (${QA_BASENAME}:${LAST_LINE}, by ${LAST_AUTHOR}) is HOLD @${LAST_SHA}." >&2
-    echo "       Merge blocked until defects are resolved and QA emits a new APPROVE for HEAD." >&2
-    ERRORS=$((ERRORS + 1))
-  elif [[ -n "$HEAD_SHA" && "$HEAD_SHA" == "$LAST_SHA"* ]]; then
-    echo "[PASS] QA APPROVE for ${CURRENT_BRANCH}@${LAST_SHA} matches HEAD (${QA_BASENAME}:${LAST_LINE}, by ${LAST_AUTHOR})."
-  else
-    if git -C "$REPO_DIR" merge-base --is-ancestor "$LAST_SHA" HEAD >/dev/null 2>&1; then
-      NEW_COMMITS="$(git -C "$REPO_DIR" rev-list --count "${LAST_SHA}..HEAD" 2>/dev/null || echo "?")"
-      echo "[FAIL] QA APPROVE (${QA_BASENAME}:${LAST_LINE}) covers ${CURRENT_BRANCH}@${LAST_SHA}, but HEAD is ${HEAD_SHA:0:12} (${NEW_COMMITS} newer commit(s)): re-review needed for new commits." >&2
+  qa_missing() {
+    # $1 = reason. FAIL unless --allow-external-qa was given explicitly.
+    if [[ "$ALLOW_EXTERNAL_QA" == true ]]; then
+      echo "[WARN] $1" >&2
+      echo "[WARN] --allow-external-qa given: QA sign-off is assumed to live on an external board / PR review. Confirm it covers ${CURRENT_BRANCH}@${HEAD_SHA:0:12} before merge." >&2
+      QA_SUMMARY="external-qa"
     else
-      echo "[FAIL] QA APPROVE (${QA_BASENAME}:${LAST_LINE}) covers ${CURRENT_BRANCH}@${LAST_SHA}, which is not an ancestor of HEAD ${HEAD_SHA:0:12} (history rewritten?): re-review needed for new commits." >&2
+      echo "[FAIL] $1" >&2
+      echo "       QA must append: QA APPROVE ${CURRENT_BRANCH}@${HEAD_SHA:0:12} (via bus_append.sh), or pass --allow-external-qa if sign-off lives elsewhere." >&2
+      ERRORS=$((ERRORS + 1))
     fi
-    ERRORS=$((ERRORS + 1))
+  }
+
+  TARGET_QA_FILE=""
+  QA_FILE_ERROR=false
+  if [[ -n "$QA_FILE" ]]; then
+    if [[ -f "$QA_FILE" ]]; then
+      TARGET_QA_FILE="$QA_FILE"
+    elif [[ -f "$REPO_DIR/$QA_FILE" ]]; then
+      TARGET_QA_FILE="$REPO_DIR/$QA_FILE"
+    else
+      echo "[FAIL] Specified QA file does not exist: $QA_FILE" >&2
+      ERRORS=$((ERRORS + 1))
+      QA_FILE_ERROR=true
+    fi
+  elif [[ -f "$REPO_DIR/QA_BUS.md" ]]; then
+    TARGET_QA_FILE="$REPO_DIR/QA_BUS.md"
+  elif [[ -f "$REPO_DIR/AGENT_BUS.md" ]]; then
+    TARGET_QA_FILE="$REPO_DIR/AGENT_BUS.md"
   fi
-fi
 
-# -----------------------------------------------------------------------------
-# Gate 6: Cross-model QA (optional, --require-cross-model-qa)
-#
-# A zero-token pre-QA gate: if the QA reviewer's model equals the author's model
-# (same model family/name), the review was NOT independent across models. Only
-# blocks when BOTH models are known; otherwise WARN (single-model fallback).
-# -----------------------------------------------------------------------------
-# Compare two model strings by family: case-insensitive, ignoring a trailing
-# -YYYYMMDD date and version suffixes, so "claude-opus" ~ "claude-opus-4-8".
-model_family() { # $1 = model id -> normalized family token
-  local m
-  m="$(lower "$1")"
-  m="${m%%@*}"                 # drop any registry/@tag
-  m="$(printf '%s' "$m" | sed -E 's/-[0-9]{6,8}$//')"   # drop trailing date
-  m="$(printf '%s' "$m" | sed -E 's/[._/:-]+/-/g')"     # normalize separators
-  # Keep vendor + first two name tokens (e.g. claude-opus) as the family.
-  printf '%s' "$m" | awk -F- '{ if (NF>=2) print $1"-"$2; else print $1 }'
-}
+  VERDICT_RE='^###[[:space:]]+\[[^]]*\][[:space:]]+([^>|]+)[[:space:]]+->[^|]*\|[[:space:]]*QA[[:space:]]+(APPROVE|HOLD)[[:space:]]+([^[:space:]]+)@([0-9a-fA-F]{7,40})([[:space:]]|$)'
+  LEGACY_RE='^###[[:space:]].*\|[[:space:]]*(QA[[:space:]]+)?(APPROVE|APPROVED|HOLD)([[:space:]]|$)'
 
-if [[ "$REQUIRE_CROSS_MODEL_QA" == true ]]; then
-  echo "-----------------------------------------------------------------"
-  echo "[QA] Cross-model QA check (--require-cross-model-qa)..."
-  QA_MODEL="${LAST_QA_MODEL:-}"
-  A_MODEL="$AUTHOR_MODEL"
-  # Fall back to a RESULT header model (this branch) or the lease model.
-  if [[ -z "$A_MODEL" && -n "$TARGET_QA_FILE" && -f "$TARGET_QA_FILE" ]]; then
-    RES_RE='^###[[:space:]]+\[[^]]*\][[:space:]]+([^>|]*\[model=[A-Za-z0-9._:/-]+\][^>|]*)[[:space:]]+->[^|]*\|[[:space:]]*RESULT[[:space:]]+([^[:space:]]+)@([0-9a-fA-F]{7,40})([[:space:]]|$)'
-    while IFS= read -r rline || [[ -n "$rline" ]]; do
-      [[ "$rline" == "###"* ]] || continue
-      if [[ "$rline" =~ $RES_RE ]]; then
-        rbranch="${BASH_REMATCH[2]}"
-        [[ "$rbranch" == "$CURRENT_BRANCH" ]] || continue
-        rm_model="$(extract_model "${BASH_REMATCH[1]}")"
-        [[ -n "$rm_model" ]] && A_MODEL="$rm_model"
+  if [[ "$QA_FILE_ERROR" == true ]]; then
+    :
+  elif [[ -z "$TARGET_QA_FILE" ]]; then
+    qa_missing "No QA ledger found (no --qa-file, QA_BUS.md or AGENT_BUS.md)."
+  else
+    QA_BASENAME="$(basename "$TARGET_QA_FILE")"
+    LAST_KIND=""
+    LAST_SHA=""
+    LAST_LINE=""
+    LAST_AUTHOR=""
+    LAST_QA_MODEL=""
+    IGNORED_NON_QA=0
+    LEGACY_COUNT=0
+    lineno=0
+    # Extract a "[model=X]" marker from a header author/field (empty if absent).
+    extract_model() { # $1 = text
+      if [[ "$1" =~ \[model=([A-Za-z0-9._:/-]+)\] ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
+    }
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      lineno=$((lineno + 1))
+      [[ "$line" == "###"* ]] || continue
+      if [[ "$line" =~ $VERDICT_RE ]]; then
+        author="${BASH_REMATCH[1]}"
+        author="${author%"${author##*[![:space:]]}"}"
+        kind="${BASH_REMATCH[2]}"
+        vbranch="${BASH_REMATCH[3]}"
+        vsha="${BASH_REMATCH[4]}"
+        [[ "$vbranch" == "$CURRENT_BRANCH" ]] || continue
+        # The author field may carry a "[model=X]" marker (bus_append.sh --model).
+        vmodel="$(extract_model "$author")"
+        author="${author%%\[model=*}"
+        author="${author%"${author##*[![:space:]]}"}"
+        author_lc="$(lower "$author")"
+        if [[ "$author_lc" != *qa* ]]; then
+          IGNORED_NON_QA=$((IGNORED_NON_QA + 1))
+          echo "[WARN] Ignoring ${QA_BASENAME}:${lineno}: verdict author '${author}' is not a QA role (must contain 'qa')." >&2
+          continue
+        fi
+        LAST_KIND="$kind"
+        LAST_SHA="$(lower "$vsha")"
+        LAST_LINE="$lineno"
+        LAST_AUTHOR="$author"
+        LAST_QA_MODEL="$vmodel"
+      elif [[ "$line" =~ $LEGACY_RE ]]; then
+        LEGACY_COUNT=$((LEGACY_COUNT + 1))
       fi
     done < "$TARGET_QA_FILE"
-  fi
-  LEASE_FILE="$REPO_DIR/status/coordinator.lease"
-  if [[ -z "$A_MODEL" && -f "$LEASE_FILE" ]]; then
-    lk=""; lv=""
-    while IFS='=' read -r lk lv; do
-      [[ "$lk" == "model" ]] && A_MODEL="${lv%$'\r'}"
-    done < "$LEASE_FILE"
+
+    if [[ "$LEGACY_COUNT" -gt 0 ]]; then
+      qlog "[INFO] ${LEGACY_COUNT} legacy verdict line(s) without <branch>@<sha> in ${QA_BASENAME} were ignored."
+    fi
+
+    if [[ -z "$LAST_KIND" ]]; then
+      qa_missing "No QA verdict bound to branch '${CURRENT_BRANCH}' found in ${QA_BASENAME}."
+    elif [[ "$LAST_KIND" == "HOLD" ]]; then
+      echo "[FAIL] Latest QA verdict for '${CURRENT_BRANCH}' (${QA_BASENAME}:${LAST_LINE}, by ${LAST_AUTHOR}) is HOLD @${LAST_SHA}." >&2
+      echo "       Merge blocked until defects are resolved and QA emits a new APPROVE for HEAD." >&2
+      ERRORS=$((ERRORS + 1))
+    elif [[ -n "$HEAD_SHA" && "$HEAD_SHA" == "$LAST_SHA"* ]]; then
+      qlog "[PASS] QA APPROVE for ${CURRENT_BRANCH}@${LAST_SHA} matches HEAD (${QA_BASENAME}:${LAST_LINE}, by ${LAST_AUTHOR})."
+      QA_SUMMARY="qa-approved"
+    else
+      if git -C "$REPO_DIR" merge-base --is-ancestor "$LAST_SHA" HEAD >/dev/null 2>&1; then
+        NEW_COMMITS="$(git -C "$REPO_DIR" rev-list --count "${LAST_SHA}..HEAD" 2>/dev/null || echo "?")"
+        echo "[FAIL] QA APPROVE (${QA_BASENAME}:${LAST_LINE}) covers ${CURRENT_BRANCH}@${LAST_SHA}, but HEAD is ${HEAD_SHA:0:12} (${NEW_COMMITS} newer commit(s)): re-review needed for new commits." >&2
+      else
+        echo "[FAIL] QA APPROVE (${QA_BASENAME}:${LAST_LINE}) covers ${CURRENT_BRANCH}@${LAST_SHA}, which is not an ancestor of HEAD ${HEAD_SHA:0:12} (history rewritten?): re-review needed for new commits." >&2
+      fi
+      ERRORS=$((ERRORS + 1))
+    fi
   fi
 
-  if [[ -z "$QA_MODEL" || -z "$A_MODEL" ]]; then
-    echo "[WARN] Cross-model QA: model info incomplete (QA='${QA_MODEL:-?}', author='${A_MODEL:-?}'); single-model fallback, not blocking."
-  else
-    QF="$(model_family "$QA_MODEL")"; AF="$(model_family "$A_MODEL")"
-    if [[ "$QF" == "$AF" ]]; then
-      echo "[FAIL] Cross-model QA required: author and QA used the same model family ('${QF}'). Re-review with a different model." >&2
-      ERRORS=$((ERRORS + 1))
+  # ---------------------------------------------------------------------------
+  # Gate 6: Cross-model QA (optional, --require-cross-model-qa)
+  #
+  # A zero-token pre-QA gate: if the QA reviewer's model equals the author's model
+  # (same model family/name), the review was NOT independent across models. Only
+  # blocks when BOTH models are known; otherwise WARN (single-model fallback).
+  # ---------------------------------------------------------------------------
+  # Compare two model strings by family: case-insensitive, ignoring a trailing
+  # -YYYYMMDD date and version suffixes, so "claude-opus" ~ "claude-opus-4-8".
+  model_family() { # $1 = model id -> normalized family token
+    local m
+    m="$(lower "$1")"
+    m="${m%%@*}"                 # drop any registry/@tag
+    m="$(printf '%s' "$m" | sed -E 's/-[0-9]{6,8}$//')"   # drop trailing date
+    m="$(printf '%s' "$m" | sed -E 's/[._/:-]+/-/g')"     # normalize separators
+    # Keep vendor + first two name tokens (e.g. claude-opus) as the family.
+    printf '%s' "$m" | awk -F- '{ if (NF>=2) print $1"-"$2; else print $1 }'
+  }
+
+  if [[ "$REQUIRE_CROSS_MODEL_QA" == true ]]; then
+    qlog "-----------------------------------------------------------------"
+    qlog "[QA] Cross-model QA check (--require-cross-model-qa)..."
+    QA_MODEL="${LAST_QA_MODEL:-}"
+    A_MODEL="$AUTHOR_MODEL"
+    # Fall back to a RESULT header model (this branch) or the lease model.
+    if [[ -z "$A_MODEL" && -n "$TARGET_QA_FILE" && -f "$TARGET_QA_FILE" ]]; then
+      RES_RE='^###[[:space:]]+\[[^]]*\][[:space:]]+([^>|]*\[model=[A-Za-z0-9._:/-]+\][^>|]*)[[:space:]]+->[^|]*\|[[:space:]]*RESULT[[:space:]]+([^[:space:]]+)@([0-9a-fA-F]{7,40})([[:space:]]|$)'
+      while IFS= read -r rline || [[ -n "$rline" ]]; do
+        [[ "$rline" == "###"* ]] || continue
+        if [[ "$rline" =~ $RES_RE ]]; then
+          rbranch="${BASH_REMATCH[2]}"
+          [[ "$rbranch" == "$CURRENT_BRANCH" ]] || continue
+          rm_model="$(extract_model "${BASH_REMATCH[1]}")"
+          [[ -n "$rm_model" ]] && A_MODEL="$rm_model"
+        fi
+      done < "$TARGET_QA_FILE"
+    fi
+    LEASE_FILE="$REPO_DIR/status/coordinator.lease"
+    if [[ -z "$A_MODEL" && -f "$LEASE_FILE" ]]; then
+      lk=""; lv=""
+      while IFS='=' read -r lk lv; do
+        [[ "$lk" == "model" ]] && A_MODEL="${lv%$'\r'}"
+      done < "$LEASE_FILE"
+    fi
+
+    if [[ -z "$QA_MODEL" || -z "$A_MODEL" ]]; then
+      echo "[WARN] Cross-model QA: model info incomplete (QA='${QA_MODEL:-?}', author='${A_MODEL:-?}'); single-model fallback, not blocking." >&2
     else
-      echo "[PASS] Cross-model QA: author '${A_MODEL}' (${AF}) reviewed by '${QA_MODEL}' (${QF})."
+      QF="$(model_family "$QA_MODEL")"; AF="$(model_family "$A_MODEL")"
+      if [[ "$QF" == "$AF" ]]; then
+        echo "[FAIL] Cross-model QA required: author and QA used the same model family ('${QF}'). Re-review with a different model." >&2
+        ERRORS=$((ERRORS + 1))
+      else
+        qlog "[PASS] Cross-model QA: author '${A_MODEL}' (${AF}) reviewed by '${QA_MODEL}' (${QF})."
+      fi
     fi
   fi
 fi
@@ -545,16 +600,18 @@ fi
 #   WARN if HANDOFF.md > 150 lines.
 # -----------------------------------------------------------------------------
 HANDOFF_IN_DIFF=false
+HANDOFF_SUMMARY="skipped"
 if [[ -n "$CHANGED_FILES" ]] && printf '%s\n' "$CHANGED_FILES" | grep -qx 'HANDOFF.md'; then
   HANDOFF_IN_DIFF=true
 fi
 if [[ "$CHECK_HANDOFF" == true || "$HANDOFF_IN_DIFF" == true ]]; then
   HANDOFF_PATH="$REPO_DIR/HANDOFF.md"
-  echo "-----------------------------------------------------------------"
-  echo "[HANDOFF] Checking HANDOFF.md mechanical caps..."
+  qlog "-----------------------------------------------------------------"
+  qlog "[HANDOFF] Checking HANDOFF.md mechanical caps..."
   if [[ ! -f "$HANDOFF_PATH" ]]; then
     if [[ "$CHECK_HANDOFF" == true ]]; then
-      echo "[WARN] --check-handoff given but no HANDOFF.md at ${HANDOFF_PATH}."
+      qlog "[WARN] --check-handoff given but no HANDOFF.md at ${HANDOFF_PATH}."
+      HANDOFF_SUMMARY="missing"
     fi
   else
     HO_LINES="$(wc -l < "$HANDOFF_PATH" | tr -d ' ')"
@@ -586,15 +643,19 @@ if [[ "$CHECK_HANDOFF" == true || "$HANDOFF_IN_DIFF" == true ]]; then
     if (( HO_LINES > 160 )); then
       echo "[FAIL] HANDOFF.md is ${HO_LINES} lines (> 160 cap)." >&2
       ERRORS=$((ERRORS + 1))
+      HANDOFF_SUMMARY="fail"
     elif (( HO_LINES > 150 )); then
-      echo "[WARN] HANDOFF.md is ${HO_LINES} lines (> 150; approaching the 160 cap)."
+      qlog "[WARN] HANDOFF.md is ${HO_LINES} lines (> 150; approaching the 160 cap)."
+      HANDOFF_SUMMARY="warn(${HO_LINES}L)"
     fi
     if (( HO_OVER > 0 )); then
       echo "[FAIL] HANDOFF.md has ${HO_OVER} over-length line(s)/cell(s) (> 200 chars)." >&2
       ERRORS=$((ERRORS + 1))
+      HANDOFF_SUMMARY="fail"
     fi
     if (( HO_LINES <= 150 && HO_OVER == 0 )); then
-      echo "[PASS] HANDOFF.md within caps (${HO_LINES} lines, no over-length lines/cells)."
+      qpass "HANDOFF.md within caps (${HO_LINES} lines, no over-length lines/cells)."
+      HANDOFF_SUMMARY="ok(${HO_LINES}L)"
     fi
   fi
 fi
@@ -602,13 +663,35 @@ fi
 # -----------------------------------------------------------------------------
 # Summary and Final Verdict
 # -----------------------------------------------------------------------------
-echo "================================================================="
+HEAD_SHORT="${HEAD_SHA:0:12}"
 if [[ "$ERRORS" -eq 0 ]]; then
-  echo "[ALL CHECKS PASSED] Branch '${CURRENT_BRANCH}' is verified and ready for merge."
-  echo "================================================================="
+  if [[ "$PRE_QA" == true ]]; then
+    if [[ "$QUIET" == true ]]; then
+      printf '[PRE-QA PASS] %s@%s | files:%s | secrets:clean | qa:pre-qa (NOT a merge gate) | handoff:%s\n' \
+        "$CURRENT_BRANCH" "$HEAD_SHORT" "$FILE_COUNT" "$HANDOFF_SUMMARY"
+    else
+      echo "================================================================="
+      echo "[PRE-QA PASS] Branch '${CURRENT_BRANCH}'@${HEAD_SHORT} passed local hygiene checks (NOT a merge gate: QA APPROVE ${CURRENT_BRANCH}@${HEAD_SHORT} still required)."
+      echo "================================================================="
+    fi
+    exit 3
+  fi
+  if [[ "$QUIET" == true ]]; then
+    printf '[PASS] %s@%s | files:%s | secrets:clean | qa:%s | handoff:%s\n' \
+      "$CURRENT_BRANCH" "$HEAD_SHORT" "$FILE_COUNT" "$QA_SUMMARY" "$HANDOFF_SUMMARY"
+  else
+    echo "================================================================="
+    echo "[ALL CHECKS PASSED] Branch '${CURRENT_BRANCH}' is verified and ready for merge."
+    echo "================================================================="
+  fi
   exit 0
 else
-  echo "[VERIFICATION FAILED] ${ERRORS} check(s) failed. Fix issues before merge." >&2
-  echo "================================================================="
+  if [[ "$QUIET" == true ]]; then
+    echo "[VERIFICATION FAILED] ${ERRORS} check(s) failed. Fix issues before merge." >&2
+  else
+    echo "================================================================="
+    echo "[VERIFICATION FAILED] ${ERRORS} check(s) failed. Fix issues before merge." >&2
+    echo "================================================================="
+  fi
   exit 1
 fi
