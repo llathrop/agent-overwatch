@@ -33,6 +33,10 @@ Every state-changing plan MUST define all four parts before Phase 4 (`Pre-gate Q
 3. **Re-runnable `verify()` Check:** An idempotent, read-only verification command/script that can be run safely before apply (baseline), during rollout, after apply, and after rollback.
 4. **Gated Execution:** Zero runtime mutations occur before `qa-agent` posts `QA APPROVE` bound to `plan:<file>@<sha256-12>`.
 
+### Pre-Intervention Evidence Preservation (Phase 5 Pre-Flight)
+
+Before any state-resetting action (restart, recreate, log truncation, or rollback), capture volatile diagnostic state that the intervention itself will erase (e.g., cgroup `memory.stat`, file `mtime`s, failing service logs) into `status/evidence/`. Never wipe root-cause evidence while restoring service.
+
 ### Irreversible / Non-Rollbackable Operations
 
 When an operation cannot be cleanly rolled back in place (e.g., OS reimage, partition wipe, destructive schema drop, hardware flash), substitute the Rollback Story with three mandatory safeguards:

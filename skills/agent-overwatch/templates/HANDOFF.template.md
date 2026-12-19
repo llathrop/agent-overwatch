@@ -102,6 +102,9 @@ When a sub-package, service, or module within this repository has its own locali
 - **`<YYYY-MM-DD>` — `<Decision Title>`:** `<Summary of decision made, rationale, alternatives rejected, and authorizing user/lead>`
 - **`<YYYY-MM-DD>` — `<Decision Title>`:** `<Summary of decision made>`
 
+### Ruled Out / Do Not Repeat *(optional)*
+- **`<Rejected path / dead end>`:** `<Why it failed or does not apply — do not retry without changed preconditions>`
+
 ---
 
 ## 6. Active Agents & Current Assignments

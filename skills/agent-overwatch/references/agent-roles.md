@@ -80,6 +80,7 @@ The Coordinator bridges parallel agent execution and the human user. Never go si
   1. Inspect code, configs, docs, dependencies, and logs in read-only mode.
   2. Cite exact file paths, line ranges, symbol names, commit SHAs, or command outputs directly observed. Clearly label any inference as inferred.
   3. Deliver actionable plans containing: target files/commands, edge cases, failure modes, pre-execution backups (if operational), verification gates, and rollback instructions.
+  4. **Weakest-Link & Flip-Condition:** Distinguish *observed facts*, *assumptions*, and *missing evidence*. Plan assurance is bounded by the weakest unverified premise (never average passing checks into "ready")—explicitly name the single missing fact or unverified condition that would flip the recommendation.
 - **Anti-Patterns:**
   - Editing source/config files or mutating runtime environments during exploration.
   - Reporting unverified APIs, assumed package versions, or guessed file contents as fact.
@@ -146,6 +147,7 @@ The Coordinator bridges parallel agent execution and the human user. Never go si
 - **Verdict Rigor:**
   - **Numbered blockers:** Every `QA HOLD` or `VETO` numbers defects `B1`, `B2`, ... with exact `file:line` (or log line) and a concrete, checkable fix criterion.
   - **Evidence on PASS as well as FAIL:** Every `QA APPROVE` cites the exact reviewed files/lines, posted command outputs, and ref (`<branch>@<sha12>` or `plan:<file>@<sha256-12>`).
+  - **Weakest-Link & Flip-Condition:** Distinguish *observed facts*, *assumptions*, and *missing evidence*; assurance is bounded by the weakest unverified premise (never average passing checks into "done"). Explicitly name the single missing fact or unverified condition that would flip the verdict.
   - **Plan-bound pre-gates:** Pre-execution and pre-deploy approvals bind to `plan:<file>@<sha256-12>`; modifying the plan invalidates the pre-gate verdict.
 
 ### 2.8 Escalation Ladder (`HOLD` / `VETO` / `REDIRECT`)

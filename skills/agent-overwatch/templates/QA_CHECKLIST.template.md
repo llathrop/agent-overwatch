@@ -50,6 +50,8 @@
 ### Evidence (Required for APPROVE as well as HOLD / VETO)
 Cite every inspected file (`file:line`), reviewed `git diff` range, and **observed** command output posted by the owning lane against `<branch-name>@<sha12>` or `plan:<file>@<sha256-12>`. Never approve without observed evidence.
 
+- [ ] **Weakest-Link & Flip-Condition:** Separate *observed facts*, *assumptions*, and *missing evidence*; verdict is bounded by the weakest unverified premise (never averaged) and names the single condition that would flip it.
+
 | # | Inspected Artifact / Posted Check | Exit Code / Ref | Observed Result (counts / `file:line`) |
 | --- | --- | --- | --- |
 | 1 | `<e.g. git diff main...HEAD>` | `<branch>@<sha12>` | `<files & lines reviewed>` |

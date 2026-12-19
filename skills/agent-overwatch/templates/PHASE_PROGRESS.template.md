@@ -28,6 +28,11 @@
 
 ---
 
+## Ruled Out / Do Not Repeat *(optional)*
+- **`<Dead end / rejected path>`:** `<Why it failed or is unsafe — do not retry without changed preconditions>`
+
+---
+
 ## Append-Only Phase Log (Facts Fences)
 
 ### Phase <N>: <Phase Name> — <YYYY-MM-DD HH:MM UTC>
