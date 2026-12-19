@@ -19,7 +19,7 @@ Prefer the host runtime's native coordination primitives over file polling when 
 | **Cross-Runtime / Peer Cluster / Sandbox** | **`scripts/peer_msg.sh`** (`status/peer_comms.jsonl` or `--tmp` `0700`/`0600`) | Durable `RESULT` & `QA APPROVE`/`HOLD` verdicts | Updated at milestones/handoffs |
 | **Plain CLI / Multi-Session** | `scripts/peer_msg.sh` and/or `AGENT_BUS.md` | **Primary append-only verdict/audit bus** | **Required living state file** |
 
-- **Control/Audit Deduplication:** Never paste identical multi-paragraph prose into both `peer_comms.jsonl` and `AGENT_BUS.md`. Keep `peer_msg.sh` wakes to **1-line pointers** (`branch@SHA` + `AGENT_BUS.md:<line>` or `--evidence PATH`), keep `AGENT_BUS.md` lean with `bus_append.sh --rotate`, and store raw test/deploy logs in `status/evidence/<id>.log`.
+- **Control/Audit Deduplication:** Never paste identical multi-paragraph prose into both `peer_comms.jsonl` and `AGENT_BUS.md`. Keep `peer_msg.sh` wakes to **1-line pointers** (`branch@SHA` + `AGENT_BUS.md:<line>` or `--evidence PATH`), store raw test/deploy logs in `status/evidence/<id>.log`, and archive `AGENT_BUS.md` only when quiescent (§3.4).
 
 ### 1.1 `scripts/peer_msg.sh` (Compact JSONL Control Plane)
 
@@ -65,7 +65,7 @@ Lets any worker or returning session orient in under 60 seconds without reading 
 ```
 
 - **Maintenance:** Update at milestone/branch/priority changes under a single owner (Coordinator/Lead). History and raw logs belong in `AGENT_BUS.md` / `status/evidence/`, not here.
-- **Size caps:** Keep each non-table line and pipe-delimited table cell `<= 200` chars and total lines `<= 150` (`verify_atomic_branch.sh --check-handoff` — auto-run when `HANDOFF.md` is in diff; use `--pre-qa --quiet` for clean local checks — WARNs `> 150` lines and FAILs `> 160` lines or any line/cell `> 200` chars).
+- **Size caps:** Keep each non-table line and pipe-delimited table cell `<= 200` chars and total lines `<= 150` (`verify_atomic_branch.sh --check-handoff` — auto-run when `HANDOFF.md` is in diff; dev pre-QA checks may add `--pre-qa --quiet`, which exits `3` on `[PRE-QA PASS]` and is **NOT a merge gate** — WARNs `> 150` lines and FAILs `> 160` lines or any line/cell `> 200` chars).
 - **Perishable live-host facts & 429 pauses:** Timestamp live-host observations (deployed SHA, RAM/disk, service health) and treat un-rechecked host facts as stale after any deploy, reboot, or multi-hour gap. On 429/usage pauses, record running lanes, `branch@SHA`, pending verdicts, and next step here.
 - **No circular handoff branches:** Update `HANDOFF.md` inside the work branch before QA without hardcoding `main`'s future merge SHA (`git log -1` gives `HEAD`). Never cut a separate branch solely to record a merge; minor post-merge bookkeeping tweaks may stay uncommitted until the next real branch.
 
@@ -78,7 +78,7 @@ Lets any worker or returning session orient in under 60 seconds without reading 
 Parallel agents **MUST NEVER** update `AGENT_BUS.md` or `QA_BUS.md` via full-file rewrite or read-then-patch edits. Always:
 
 1. Check the last ~20 lines (`tail -n 20`) instead of reading the entire bus.
-2. Append via `scripts/bus_append.sh` (stamps UTC time, locks with `flock`, honors `--model` / `AO_MODEL`, rejects secret patterns by line number only, rejects forged headers `#` / `[ROLE-ID]` / lone `---`/`***`/`===`, rollback-truncates on write error; fallback if uninstalled: `cat <<'EOF' >> AGENT_BUS.md` with `date -u '+%F %T'`). Use `--rotate` to trim old entries and keep `AGENT_BUS.md` lean:
+2. Append via `scripts/bus_append.sh` (stamps UTC time, locks with `flock`, honors `--model` / `AO_MODEL`, rejects secret patterns by line number only, rejects forged headers `#` / `[ROLE-ID]` / lone `---`/`***`/`===`, rollback-truncates on write error; fallback if uninstalled: `cat <<'EOF' >> AGENT_BUS.md` with `date -u '+%F %T'`; for quiescent archival see `--rotate` in §3.4):
 
 ```bash
 scripts/bus_append.sh --from dev-1 --model gemini-flash --to qa-1,coordinator \

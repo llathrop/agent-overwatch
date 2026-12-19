@@ -122,7 +122,7 @@ Use during multi-phase ops or concurrent multi-branch sprints to fold `docs_delt
 
 ### 3.2 Code / Diff Audit (Before Merge)
 - [ ] `git diff` stays inside assigned atomic slice/branch; boundary/error cases handled without hidden duplication.
-- [ ] Checks ran *after the final edit* without skipped/relaxed assertions: path-scoped gates for docs-only diffs (`check_skill_refs.sh` + `verify_atomic_branch.sh --pre-qa --quiet`), and the full test suite + linters (`bash -n`/`shellcheck`) on final HEAD for any script/code diff (plus `./install.sh --check-build` if `agents/*.md` changed).
+- [ ] Checks ran *after the final edit* without skipped/relaxed assertions: path-scoped gates for docs-only diffs (`check_skill_refs.sh` + `verify_atomic_branch.sh --pre-qa --quiet`, which exits `3` on `[PRE-QA PASS]` and is **NOT a merge gate**), and the full test suite + linters (`bash -n`/`shellcheck`) on final HEAD for any script/code diff (plus `./install.sh --check-build` if `agents/*.md` changed).
 - [ ] Verdict ref matches `git rev-parse --short=12 HEAD`; zero staged/committed secrets; `HANDOFF.md`/docs synced if behavior/flags changed.
 
 ### 3.3 Operations / Deploy Audit (Pre-Deploy & Post-Deploy)
