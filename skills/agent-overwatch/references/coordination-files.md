@@ -133,11 +133,11 @@ Flags: `--model MODEL`, `--ref BRANCH@SHA|auto`, `--bus PATH` (e.g. `QA_BUS.md` 
 ```bash
 scripts/coordinator_lease.sh status  --id "$SESSION_ID"   # 0=mine, 3=other live id, 4=expired/none
 scripts/coordinator_lease.sh claim   --id "$SESSION_ID" --ttl 30 --model claude-opus --runtime claude-code
-scripts/coordinator_lease.sh renew   --id "$SESSION_ID"   # only near expiry (honors AO_MODEL / AO_RUNTIME)
+scripts/coordinator_lease.sh renew   --id "$SESSION_ID"   # at each batch boundary / >=1x per TTL (honors AO_MODEL / AO_RUNTIME)
 scripts/coordinator_lease.sh release --id "$SESSION_ID"
 ```
 
-- **Claim once & renew near expiry:** Check `status` before acting; `claim` **once per session** and `renew` only when approaching TTL expiry — do not redundantly re-claim inside an active valid lease.
+- **Claim once & renew on schedule:** Check `status` before acting; `claim` **once per session** (do not re-claim redundantly inside a valid session) and `renew` **at each batch boundary (and at least once per TTL)** so the lease never lapses mid-turn (`HANDOFF.template.md`).
 - **Takeover & preemption:** `claim` refuses while another live id holds the lease. Use `claim --takeover` **only** when the prior holder is stale/dead (appends `TAKEOVER`; clears stale `model`/`runtime` when `--id` changes, preserving them only when the same `--id` renews/re-claims). A session seeing exit `3` stands down or coordinates on the bus.
 - **`scripts/overwatch_watch.sh`:** Emits `LEASE stale:`, deduplicates unchanged events via content hashes in `.overwatch/watch.state`, prints `CHECK-FAIL <n>: [streak=<k>]` when `streak > 1`, kills timed-out `--check` trees (`--check-timeout`, default `60`s), and redacts secret-matching fields in `LEASE`, `PEER:`, and `UNACKED:` lines:
   - **Multi-file watch:** Repeatable `--bus PATH` and `--peer-comms PATH` (`[<path>] ` prefix added when `> 1` file of that kind); refuses `--state` matching any watched path; `--since-now` seeds offsets for both.

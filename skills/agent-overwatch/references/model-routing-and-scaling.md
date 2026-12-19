@@ -80,17 +80,14 @@ Dispatch only **required** independent work—never invent optional or speculati
 
 ## 6. Token & Model Cost Efficiency (Retaining Core Safety)
 
-Safety gates never drop; cut token burn with seven concrete discipline rules:
+Safety gates never drop; cut token burn with six concrete discipline rules:
 
 1. **Lazy-Load References & Prompt-Cache Hygiene:** Place static role/repo instructions at the top of subagent briefs (before variable task inputs) so prompt caches hit across workers, and point workers only to the `references/*.md` files needed for their phase via `MANDATORY:` pointers.
 2. **Single Cross-Model QA Rule:** With >= 2 models, Model A authors/deploys and Model B runs **one** independent read-only QA audit (`verify_atomic_branch.sh --require-cross-model-qa --author-model <model>`). Reserve dual-model QA for high-blast-radius irreversible production cutovers; fall back to §2 single-model independent QA when constrained.
-3. **Path-Scoped Zero-Token Pre-QA Gates & Quiet Output:** Run only deterministic checks matching changed paths *before* waking Frontier QA, and use `--pre-qa` / `--quiet` so passing checks don't bloat conversation history:
-   - Docs-only diffs: `scripts/check_skill_refs.sh` + `scripts/verify_atomic_branch.sh --pre-qa --quiet` (skip unrelated script/integration suites).
-   - Script/code diffs: `bash -n <script>`, `shellcheck <script>`, targeted unit/integration tests for changed files, and `scripts/verify_atomic_branch.sh --pre-qa --quiet --check-handoff`.
-   - Infra/deploy diffs: `sha256sum` artifact checks + `--dry-run` / config syntax checks.
-4. **Diff-Only Incremental Re-QA & Output Hygiene:** Pass `file:line` or `status/evidence/<id>.log` paths instead of raw terminal walls. After `QA HOLD`, QA audits `git diff <old_sha>..<new_sha>`, numbered `B1..Bn` fixes, and fresh targeted check outputs rather than re-reading unchanged files.
-5. **Control/Audit Deduplication:**
-   - Claim `coordinator_lease.sh` **once per session** and `renew` only near expiry (don't re-claim redundantly inside a valid TTL).
-   - Keep `peer_msg.sh --compact` wakes to 1-line pointers (`branch@SHA` + `AGENT_BUS.md:<line>` or `--evidence PATH`) instead of pasting identical multi-paragraph prose into both `peer_comms.jsonl` and `AGENT_BUS.md`.
-   - Keep `AGENT_BUS.md` lean with `scripts/bus_append.sh --rotate`, and read only `peer_msg.sh read --compact --tail N` or `tail -n 20 AGENT_BUS.md`.
+3. **Path-Scoped Iteration vs. Final Pre-QA Gates:** Run deterministic gates *before* waking Frontier QA, and pass `--pre-qa --quiet` to `verify_atomic_branch.sh` so passing runs don't bloat history:
+   - **Docs-only diffs & iteration:** Run path-scoped checks (`scripts/check_skill_refs.sh` + `scripts/verify_atomic_branch.sh --pre-qa --quiet`; skip unrelated script/integration suites).
+   - **Script/code diffs (final HEAD):** Path-scoped tests apply only during iteration; before requesting `QA APPROVE`, any script or code diff **MUST** run `bash -n`, `shellcheck`, and the **full test suite** on final `HEAD` (plus `./install.sh --check-build` if `agents/*.md` changed) with `verify_atomic_branch.sh --pre-qa --quiet --check-handoff`.
+   - **Infra/deploy diffs:** `sha256sum` artifact checks + `--dry-run` / config syntax checks.
+4. **Diff-Only Incremental Re-QA & Output Hygiene:** Pass `file:line` or `status/evidence/<id>.log` paths instead of raw terminal walls. After `QA HOLD`, QA audits `git diff <old_sha>..<new_sha>`, numbered `B1..Bn` fixes, and fresh final-HEAD gate outputs rather than re-reading unchanged files.
+5. **Control/Audit Deduplication & Lease Hygiene:** Keep 1-line `peer_msg.sh --compact` wakes, trim `AGENT_BUS.md` via `bus_append.sh --rotate`, and `claim` `coordinator_lease.sh` once per session then `renew` at each batch boundary (and at least once per TTL) per `coordination-files.md` §1, §3.1, §4.
 6. **Risk-Proportional Ceremony & Compact Batching:** Skip deploy ceremony (`references/deployment-discipline.md`) on read-only/code-only branches; batch tightly coupled small edits into one cohesive atomic branch instead of separate QA cycles.

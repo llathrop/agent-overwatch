@@ -1,8 +1,6 @@
 # Agent Roles, Brief Templates & QA Checklists
 
-Execution playbooks, handoff contracts, and mandatory QA gates for `agent-overwatch`.
-
-**Multi-Agent Default + Trivial-Only Exception:** Parallel multi-agent execution plus independent read-only QA remain the **default** for all coding, multi-file, and deployment tasks (trending away from multi-agent degrades quality). Single-agent execution is allowed **ONLY** for trivial 1–2 line typo/doc tweaks with zero code, script, or infra impact.
+Execution playbooks, handoff contracts, and mandatory QA gates for `agent-overwatch`. Multi-agent + independent QA remain default (see `model-routing-and-scaling.md` for the narrow trivial-only exception).
 
 ---
 
@@ -34,7 +32,7 @@ Next Handoff:
 ### 2.1 Coordinator / Orchestrator
 
 - **Core Duties:**
-  1. Check `scripts/coordinator_lease.sh status` before acting; `claim --model <model> --runtime <runtime>` (or `AO_MODEL` / `AO_RUNTIME`) **once per session** and `renew` only near expiry (don't re-claim redundantly inside a valid TTL). Use `claim --takeover` only for a stale/dead lease — never against a live healthy Primary. Stand down or coordinate on the bus if replaced.
+  1. Check `scripts/coordinator_lease.sh status` before acting; `claim --model <model> --runtime <runtime>` (or `AO_MODEL` / `AO_RUNTIME`) once per session and `renew` at each batch boundary / at least once per TTL (see `coordination-files.md` §4). Use `claim --takeover` only for a stale/dead lease — never against a live healthy Primary. Stand down or coordinate on the bus if replaced.
   2. Partition work into collision-free lanes before spawning writers or delegating to a Peer Model Cluster; scale QA to the review load so verification never queues.
   3. Keep turns short: delegate coding, deep reading, builds, and deploys; launch unblocked independent required slices immediately without inventing optional work.
   4. Route raw diffs, `file:line` / `status/evidence/<id>.log` paths, and command outputs directly to QA (never paraphrase evidence).
@@ -70,7 +68,7 @@ Never go silent across phases or expect the user to read `AGENT_BUS.md` or raw s
 
 ### 2.3 Development / Author Agent (`dev-agent`)
 
-- **Core Duties:** Work strictly inside the assigned atomic branch/worktree and file scope; write minimal cohesive diffs + happy/edge-case tests; run path-scoped tests/linters *after the final edit*; never hardcode or log secrets; hand off branch, SHA, `git diff --stat`, and evidence path/output to `qa-agent`.
+- **Core Duties:** Work strictly inside the assigned atomic branch/worktree and file scope; write minimal cohesive diffs + happy/edge-case tests; run path-scoped checks during iteration and the full test suite + linters (`bash -n`/`shellcheck`) on the final HEAD for script/code diffs; never hardcode or log secrets; hand off branch, SHA, `git diff --stat`, and evidence path/output to `qa-agent`.
 - **Anti-Patterns:** Out-of-scope refactors colliding with sibling lanes; merging to `main` without `QA APPROVE`; claiming tests pass after editing without re-running.
 
 ### 2.4 Deployment / Operations Agent (`deploy-agent`)
@@ -103,7 +101,7 @@ Use during multi-phase ops or concurrent multi-branch sprints to fold `docs_delt
 ### 2.7 Cross-Model QA Rule & Verdict Rigor
 
 - **Cross-Model QA:** With >= 2 model families/providers, Model A authors/deploys and Model B runs **one** read-only QA audit (`verify_atomic_branch.sh --require-cross-model-qa --author-model <model>`). Avoid redundant same-model + cross-model double-QA on routine commits; reserve dual-model QA for high-blast-radius irreversible cutovers. When constrained or quota-exhausted, fall back to independent read-only QA on a single model (never skip QA).
-- **Verdict Rigor:** Number `QA HOLD`/`VETO` defects `B1..Bn` with `file:line` + checkable fix criteria; cite observed evidence + `<branch>@<sha12>` or `plan:<file>@<sha256-12>` on `QA APPROVE` too; apply **Weakest-Link & Flip-Condition** (separate *observed facts*, *assumptions*, *missing evidence*; name the single missing fact that would flip the verdict). Plan edits invalidate pre-gate approvals.
+- **Verdict Rigor:** Number `QA HOLD`/`VETO` defects `B1..Bn` with `file:line` + checkable fix criteria; cite observed evidence + `<branch>@<sha12>` or `plan:<file>@<sha256-12>` on `QA APPROVE` too; apply **Weakest-Link & Flip-Condition** (separate *observed facts*, *assumptions*, *missing evidence*; verdict is bounded by the weakest unverified premise (never averaged) and names the single missing fact that would flip it). Plan edits invalidate pre-gate approvals.
 
 ### 2.8 Escalation Ladder (`HOLD` / `VETO` / `REDIRECT`)
 
@@ -124,7 +122,7 @@ Use during multi-phase ops or concurrent multi-branch sprints to fold `docs_delt
 
 ### 3.2 Code / Diff Audit (Before Merge)
 - [ ] `git diff` stays inside assigned atomic slice/branch; boundary/error cases handled without hidden duplication.
-- [ ] Path-scoped tests/linters ran *after the final edit* and passed without skipped/relaxed assertions.
+- [ ] Checks ran *after the final edit* without skipped/relaxed assertions: path-scoped gates for docs-only diffs (`check_skill_refs.sh` + `verify_atomic_branch.sh --pre-qa --quiet`), and the full test suite + linters (`bash -n`/`shellcheck`) on final HEAD for any script/code diff (plus `./install.sh --check-build` if `agents/*.md` changed).
 - [ ] Verdict ref matches `git rev-parse --short=12 HEAD`; zero staged/committed secrets; `HANDOFF.md`/docs synced if behavior/flags changed.
 
 ### 3.3 Operations / Deploy Audit (Pre-Deploy & Post-Deploy)
@@ -156,4 +154,8 @@ Sections 1–4 apply to every runtime. Portable `agents/*.md` prompts use Antigr
   - **Antigravity:** Installs `plugin.json`, `skills/`, and `dist/antigravity/agents/*.md`. Omitting `tools:` falls back to a 5-tool default lacking `run_command`, `edit_file`, `write_file`, and `manage_task` (confirmed via `GetAllPlugins` / `migrate-agent-settings/SKILL.md`), so generated agents emit explicit `tools:` lists (dropping `edit_file`/`write_file` on QA/research) plus `send_message`.
   - **Claude Code:** Maps `tools:` as above, strips `subagent`/`mainAgent`/`manage_task`, maps `manage_task` -> `TodoWrite`, and drops write tools on QA/research. Example `.claude/settings.json` QA allowlist: `Bash(git diff:*)`, `Bash(git log:*)`, `Bash(git status:*)`, `Bash(git rev-parse:*)`, `Bash(*bus_append.sh:*)`.
   - **Codex / Gemini CLI / Cursor:** Installs `skills/agent-overwatch/` into `.agents/skills/` + `.codex/agents/*.toml`, Gemini commands + `GEMINI.md`, or `.cursor/rules/agent-overwatch.mdc`.
-- **Install options** (from https://github.com/llathrop/agent-overwatch root): `./install.sh` (copies files; recommended for Antigravity since its scanner skips symlinks), `./install.sh --link` (symlinks for Codex; skipped by Antigravity; prefer Claude marketplace `/plugin marketplace add llathrop/agent-overwatch`), `./install.sh --uninstall`.
+- **Install options** (from https://github.com/llathrop/agent-overwatch root):
+  - `./install.sh` copies files into the chosen runtime's folders (recommended for Antigravity, since its scanner skips symlinks).
+  - `./install.sh --link` symlinks instead for runtimes that follow symlinks (documented for Codex; **skipped by Antigravity**, and **unverified for Claude Code skill dirs**).
+  - `./install.sh --uninstall` removes installed files.
+  - Claude Code native plugin: `/plugin marketplace add llathrop/agent-overwatch`, then install the `agent-overwatch` plugin from that marketplace.
