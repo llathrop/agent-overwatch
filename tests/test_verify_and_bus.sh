@@ -527,6 +527,78 @@ git -C "$H" add HANDOFF.md; git -C "$H" commit -q -m warn
 run_verify --repo "$H" --base main --allow-external-qa --check-handoff
 if [[ "$OUT" == *"> 150; approaching the 160 cap"* ]]; then ok "HANDOFF 151-160 lines -> WARN"; else nok "HANDOFF 151-160 lines -> WARN" "$OUT"; fi
 
+# ---------------------------------------------------------------------------
+# 17. verify_atomic_branch.sh --quiet / -q
+# ---------------------------------------------------------------------------
+Q="$WORK/qrepo"; mkrepo "$Q" feat/q
+QBUS="$WORK/qbus.md"; printf '# bus\n' > "$QBUS"
+"$BUSAPP" --bus "$QBUS" --repo "$Q" --from qa-1 --to coordinator --type "QA APPROVE" --subject "ok" --ref auto < /dev/null >/dev/null
+run_verify --repo "$Q" --base main --qa-file "$QBUS" --quiet
+QLINES="$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
+if [[ $RC -eq 0 && "$QLINES" -eq 1 && "$OUT" == "[PASS] feat/q@$(head12 "$Q")"* && "$OUT" == *"secrets:clean"* ]]; then
+  ok "--quiet pass prints concise 1-line [PASS] summary"
+else
+  nok "--quiet pass prints concise 1-line [PASS] summary" "rc=$RC lines=$QLINES out=$OUT"
+fi
+# Short flag -q works identically.
+run_verify --repo "$Q" --base main --qa-file "$QBUS" -q
+QLINES="$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
+if [[ $RC -eq 0 && "$QLINES" -eq 1 && "$OUT" == "[PASS] feat/q@"* ]]; then
+  ok "-q pass prints 1-line [PASS] summary"
+else
+  nok "-q pass prints 1-line [PASS] summary" "rc=$RC lines=$QLINES out=$OUT"
+fi
+# Failure under --quiet MUST still print [FAIL] lines clearly.
+echo "dirty" > "$Q/dirty.txt"
+run_verify --repo "$Q" --base main --qa-file "$QBUS" --quiet
+if [[ $RC -ne 0 && "$OUT" == *"[FAIL] Working tree is dirty"* ]]; then
+  ok "--quiet failure still prints [FAIL] details"
+else
+  nok "--quiet failure still prints [FAIL] details" "$OUT"
+fi
+rm -f "$Q/dirty.txt"
+
+# ---------------------------------------------------------------------------
+# 18. verify_atomic_branch.sh --pre-qa
+# ---------------------------------------------------------------------------
+PQ="$WORK/pqrepo"; mkrepo "$PQ" feat/pq
+# Exits 0 without any QA ledger when --pre-qa is passed.
+run_verify --repo "$PQ" --base main --pre-qa --quiet
+PQLINES="$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
+if [[ $RC -eq 0 && "$PQLINES" -eq 1 && "$OUT" == *"[PASS] feat/pq@$(head12 "$PQ")"* && "$OUT" == *"qa:pre-qa"* ]]; then
+  ok "--pre-qa --quiet exits 0 without QA verdict (1-line summary)"
+else
+  nok "--pre-qa --quiet exits 0 without QA verdict (1-line summary)" "rc=$RC lines=$PQLINES out=$OUT"
+fi
+# --pre-qa still fails on dirty tree.
+echo "uncommitted" > "$PQ/tmp.txt"
+run_verify --repo "$PQ" --base main --pre-qa
+if [[ $RC -eq 1 && "$OUT" == *"[FAIL] Working tree is dirty"* ]]; then ok "--pre-qa fails on dirty working tree"; else nok "--pre-qa fails on dirty working tree" "$OUT"; fi
+rm -f "$PQ/tmp.txt"
+# --pre-qa still fails on secret leak.
+commit_file "$PQ" env.txt "TOKEN=$GH_TOKEN" "leak"
+run_verify --repo "$PQ" --base main --pre-qa --quiet
+if [[ $RC -eq 1 && "$OUT" == *"[FAIL] Secret pattern"* && "$OUT" != *"$GH_TOKEN"* ]]; then
+  ok "--pre-qa --quiet fails on secret without leaking value"
+else
+  nok "--pre-qa --quiet fails on secret without leaking value" "$OUT"
+fi
+# --pre-qa still runs --check-handoff when requested.
+PQH="$WORK/pqhrepo"; mkrepo "$PQH" feat/pqh
+{ echo "# HANDOFF"; for i in $(seq 1 170); do echo "line $i"; done; } > "$PQH/HANDOFF.md"
+git -C "$PQH" add HANDOFF.md; git -C "$PQH" commit -q -m big-handoff
+run_verify --repo "$PQH" --base main --pre-qa --check-handoff --quiet
+if [[ $RC -eq 1 && "$OUT" == *"[FAIL] HANDOFF.md is 171 lines"* ]]; then
+  ok "--pre-qa still enforces --check-handoff"
+else
+  nok "--pre-qa still enforces --check-handoff" "$OUT"
+fi
+# Safety guard: --pre-qa + --require-cross-model-qa -> immediate exit 2 (either arg order).
+run_verify --repo "$PQ" --base main --pre-qa --require-cross-model-qa
+if [[ $RC -eq 2 && "$OUT" == *"cannot be combined"* ]]; then ok "--pre-qa + --require-cross-model-qa -> exit 2"; else nok "--pre-qa + --require-cross-model-qa -> exit 2" "rc=$RC $OUT"; fi
+run_verify --repo "$PQ" --base main --require-cross-model-qa --pre-qa
+if [[ $RC -eq 2 && "$OUT" == *"cannot be combined"* ]]; then ok "--require-cross-model-qa + --pre-qa -> exit 2"; else nok "--require-cross-model-qa + --pre-qa -> exit 2" "rc=$RC $OUT"; fi
+
 echo "-----------------------------------------------------------------"
 echo "passed: $PASS  failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]
