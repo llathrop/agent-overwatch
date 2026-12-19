@@ -22,7 +22,7 @@ Protect correctness, safety, and velocity through strictly read-only, logic- and
    - Bind pre-execution / pre-deploy verdicts to `plan:<file>@<sha256-12>`.
 2. **Development / Diff Audits (Pre-Merge):**
    - Inspect `git diff` and touched files inside the assigned atomic branch and file slice.
-   - Rely on `dev-agent`'s zero-token deterministic gate outputs posted on `AGENT_BUS.md` / `status/evidence/<id>.log` (`bash -n`, `shellcheck`, `check_skill_refs.sh`, `verify_atomic_branch.sh --check-handoff`, test suites run after the final edit). Running tests/linters is out of QA scope — if missing or stale, issue `QA HOLD` directing `dev-agent` to run and post them.
+   - Rely on `dev-agent`'s zero-token deterministic gate outputs posted on `AGENT_BUS.md` / `status/evidence/<id>.log` (`bash -n`, `shellcheck`, `check_skill_refs.sh`, `verify_atomic_branch.sh --pre-qa --quiet --check-handoff` [exits `3` on local pass, **NOT a merge gate**], test suites run after the final edit). Running tests/linters is out of QA scope — if missing or stale, issue `QA HOLD` directing `dev-agent` to run and post them.
    - Scan diffs and artifacts for hardcoded secrets, tokens, keys, PII, or `.env*` files.
 3. **Diff-Only Incremental Re-QA:**
    - On remediation rounds after `QA HOLD`, inspect `git diff <old_sha>..HEAD`, the specific `B1..Bn` blocker fixes, and fresh posted verification outputs rather than re-auditing unchanged files.

@@ -18,7 +18,7 @@ Cross-platform multi-agent workflow skill: parallel lanes, mandatory independent
 - **Remote:** `https://github.com/llathrop/agent-overwatch` (`main` at `e09ed11`, PRs `#44` & `#45` merged; see `git log -1` for current HEAD).
 - **Active lane:** `#42` (`docs/token-efficiency-and-dedup`) — rebased onto `main@e09ed11`, ready for cross-model re-QA.
 - **Path-scoped docs checks:** `check_skill_refs.sh` PASS (5/5); `verify_atomic_branch.sh --pre-qa --quiet --check-handoff` exits `3` (`[PRE-QA PASS]`, NOT a merge gate).
-- **Baseline suites (`a06a011` + `#41`/`#43` on `e09ed11`):** `test_verify_and_bus`, `test_watch_and_lease`, `test_peer_comms`, `test_install` (610/0 baseline + `#41`/`#43` tests).
+- **Post-`#44`/`#45` suite totals (`main@e09ed11`):** `644/0` (`test_install` 165/0, `test_verify_and_bus` 107/0, `test_peer_comms` 168/0, `test_watch_and_lease` 204/0).
 
 ## 3. Recently Completed (`#22`, `#23`, `#29`, `#40`, `#41`, `#43` + Issue `#42`)
 
